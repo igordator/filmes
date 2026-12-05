@@ -802,3 +802,9 @@ html[data-festa] .festa-chip::after { content: ''; position: absolute; inset: -3
 .overview.clamp { display: -webkit-box; -webkit-line-clamp: 7; -webkit-box-orient: vertical; overflow: hidden; }
 .t-sel { font-size: 1rem; padding: 10px 8px; min-width: 140px; }
 .saga-hint .row { margin-top: 10px; }
+
+/* ---------- nos cinemas ---------- */
+.section.cine { border: 1px solid color-mix(in srgb, var(--gold) 35%, var(--line2)); background: linear-gradient(135deg, rgba(255, 207, 92, .08), rgba(255, 255, 255, .02)); border-radius: 16px; padding: 14px; }
+.section.cine.soon { border-color: var(--line2); background: rgba(255, 255, 255, .03); }
+.section.cine h3 { margin-top: 0; }
+.cine-links { gap: 8px; }

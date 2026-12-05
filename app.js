@@ -14,7 +14,7 @@
     auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'filmes-auth' },
   });
 
-  const VERSION = '2.3.0';
+  const VERSION = '2.3.1';
   // Idioma escolhido neste dispositivo (app + títulos/descrições dos filmes)
   const LANG = (() => { try { const l = JSON.parse(localStorage.getItem('filmes.lang')); return l === 'en-US' ? 'en-US' : 'pt-PT'; } catch { return 'pt-PT'; } })();
   const LOCALE = LANG === 'en-US' ? 'en-GB' : 'pt-PT';
@@ -1259,6 +1259,31 @@
     if (LANG === 'pt-PT' && (!m.genres || !m.genres.length) && d.genres && d.genres.length) patch.genres = d.genres.slice(0, 10);
     if (Object.keys(patch).length) { try { await q(sb.from('movies').update(patch).eq('id', m.id)); } catch { /* não é grave */ } }
   }
+  // Cadeias de cinema de cada país (a NOS é a maior em Portugal)
+  const CHAINS = {
+    PT: [['Cinemas NOS', 'https://cinemas.nos.pt'], ['UCI Cinemas', 'https://www.ucicinemas.pt'], ['Cinema City', 'https://www.cinemacity.pt']],
+    BR: [['Cinemark', 'https://www.cinemark.com.br'], ['Kinoplex', 'https://www.kinoplex.com.br'], ['Cinépolis', 'https://www.cinepolis.com.br']],
+    ES: [['Cinesa', 'https://www.cinesa.es'], ['Yelmo Cines', 'https://www.yelmocines.es'], ['Kinépolis', 'https://kinepolis.es']],
+    FR: [['Pathé', 'https://www.pathe.fr'], ['UGC', 'https://www.ugc.fr'], ['CGR', 'https://www.cgrcinemas.fr']],
+    GB: [['Odeon', 'https://www.odeon.co.uk'], ['Cineworld', 'https://www.cineworld.co.uk'], ['Vue', 'https://www.myvue.com']],
+    US: [['AMC', 'https://www.amctheatres.com'], ['Regal', 'https://www.regmovies.com'], ['Cinemark', 'https://www.cinemark.com']],
+    DE: [['CinemaxX', 'https://www.cinemaxx.de'], ['UCI Kinowelt', 'https://www.uci-kinowelt.de'], ['Cineplex', 'https://www.cineplex.de']],
+    IT: [['The Space', 'https://www.thespacecinema.it'], ['UCI Cinemas', 'https://www.ucicinemas.it']],
+  };
+  function cinemaBox(d) {
+    const c = d.cinema;
+    if (!c || mtOf(d) === 'tv' || !/^\d{4}-\d{2}-\d{2}$/.test(c.date || '')) return null;
+    const soon = c.status === 'soon';
+    const q = encodeURIComponent(`${d.title} ${L('sessões cinema', 'showtimes')} ${L(CTRY.pt, CTRY.en)}`);
+    return h('div', { class: `section cine ${soon ? 'soon' : 'now'}` },
+      h('h3', null, soon ? `📅 ${L('Estreia nos cinemas', 'In cinemas from')} ${fmtDay(c.date)}` : `🎟️ ${L('Em exibição nos cinemas', 'Showing in cinemas')} ${countryIn()}`),
+      h('p', { class: 'muted small' }, soon
+        ? L(`Chega às salas ${countryIn()} — já podes ver o trailer e pô-lo na lista.`, `Coming to cinemas ${countryIn()} — watch the trailer and add it to your list.`)
+        : L(`Estreou a ${fmtDay(c.date)}. Vê as sessões e compra bilhetes:`, `Released ${fmtDay(c.date)}. See showtimes and buy tickets:`)),
+      h('div', { class: 'row wrap cine-links', translate: 'no' },
+        (CHAINS[COUNTRY] || []).map(([name, url]) => h('a', { class: 'btn ghost small', href: url, target: '_blank', rel: 'noopener noreferrer' }, `🎬 ${name} ↗`)),
+        soon ? null : h('a', { class: 'btn small', href: `https://www.google.com/search?q=${q}`, target: '_blank', rel: 'noopener noreferrer' }, L('📍 Sessões perto de mim ↗', '📍 Showtimes near me ↗'))));
+  }
   // Notas: TMDB + Rotten Tomatoes (Tomatometer = críticos, Popcornmeter = público)
   function scoresRow(d) {
     const rt = d.rt || {};
@@ -1351,7 +1376,9 @@
         act('🚫 Vi e desisti…', () => stopAt({ ...d, id: d.id || tmdbId }, 'desisti', true))));
     }
 
-    // onde ver
+    // onde ver — primeiro os cinemas (quando o filme está em exibição ou a estrear no país escolhido)
+    const cine = cinemaBox(d);
+    if (cine) parts.push(cine);
     if (d.providers) {
       const grp = (label, list) => (list && list.length ? h('div', { class: 'prov-grp' }, h('div', { class: 'muted small' }, label),
         h('div', { class: 'prov' }, list.map((p) => h('span', { class: 'prov-item', title: p.name },
