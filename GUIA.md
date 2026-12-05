@@ -140,6 +140,10 @@ Saber o nome de utilizador e a password **não chega** para entrar:
 - Num dispositivo **novo**, a app fica à espera e mostra um **código**. No dispositivo já aprovado aparece
   "🛡️ Alguém está a tentar entrar na tua conta — Foste tu?" com o mesmo código → **Aprovar** ou **Bloquear**.
 - Se tiveres a verificação em 2 passos ligada, entrar com o código também aprova o dispositivo.
+- **🔑 Código de emparelhamento:** num dispositivo aprovado, ⚙️ Definições → Dispositivos → **Adicionar dispositivo**.
+  No dispositivo novo, no ecrã de espera, toca em «Tenho um código de emparelhamento». Entra na hora, mesmo que alguém esteja a fazer spam.
+- **⛔ "Não fui eu"** bloqueia esse dispositivo e a ligação dele durante 24 h (a tua conta continua aberta aos teus dispositivos).
+  Recusaste um teu por engano? Definições → Dispositivos → **Limpar bloqueios**.
 - Em ⚙️ Definições → **Dispositivos com acesso** vês todos e podes tirar o acesso a qualquer um (fica bloqueado na hora).
 - Perdeste todos os dispositivos? Corre `supabase/05-repor-dispositivos.sql` (troca o email) e entra logo a seguir.
 

@@ -14,7 +14,7 @@
     auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'filmes-auth' },
   });
 
-  const VERSION = '1.4.0';
+  const VERSION = '1.5.0';
   const SAFE_PATH = /^\/[A-Za-z0-9_.-]+$/;
   const imgUrl = (p, size = 'w342') => (p && SAFE_PATH.test(p) ? `https://image.tmdb.org/t/p/${size}${p}` : null);
 
@@ -563,11 +563,12 @@
     const app = window.matchMedia && window.matchMedia('(display-mode: standalone)').matches ? 'App' : br;
     return `${app} · ${os}`;
   }
-  async function ensureDevice() {
+  async function ensureDevice(pair) {
     if (S.ensuring) return;
     S.ensuring = true;
     try {
-      const res = await rpc('register_device', { p_token: deviceToken(), p_name: deviceName() });
+      const res = await rpc('register_device', { p_token: deviceToken(), p_name: deviceName(), p_pair: pair || null });
+      if (res.status === 'bad_pair') { S.ensuring = false; return showPairError(res.error); }
       if (res.status === 'approved') {
         const { data } = await sb.auth.getSession();
         S.ensuring = false;
@@ -576,15 +577,29 @@
       showPending(res);
     } catch (e) {
       if (/^BLOQUEADO:/.test(e.message)) {
-        authScreen(h('div', { class: 'pending-ico' }, '🔒'), h('h2', { class: 'center' }, 'Novos dispositivos bloqueados'),
-          h('p', { class: 'center' }, 'Por segurança, esta conta não está a aceitar dispositivos novos neste momento (alguém recusou um pedido de entrada).'),
-          h('p', { class: 'center muted small' }, 'Se és tu: abre a app num dispositivo já aprovado → ⚙️ Definições → Dispositivos → Desbloquear. Ou entra com a verificação em 2 passos, se a tiveres ligada.'),
-          h('button', { class: 'btn ghost full', onclick: logout }, 'Sair'));
+        authScreen(h('div', { class: 'pending-ico' }, '⛔'), h('h2', { class: 'center' }, 'Dispositivo bloqueado'),
+          h('p', { class: 'center' }, 'O dono desta conta recusou a entrada a partir deste dispositivo.'),
+          h('p', { class: 'center muted small' }, 'Se és tu: num dispositivo já aprovado, ⚙️ Definições → Dispositivos → «Limpar bloqueios», ou cria lá um código e escreve-o aqui.'),
+          pairForm(), h('button', { class: 'btn ghost full', onclick: logout }, 'Sair'));
       } else {
         authScreen(h('div', { class: 'pending-ico' }, '⏳'), h('p', { class: 'center' }, e.message),
-          h('button', { class: 'btn ghost full', onclick: logout }, 'Sair'));
+          pairForm(), h('button', { class: 'btn ghost full', onclick: logout }, 'Sair'));
       }
     } finally { S.ensuring = false; }
+  }
+  // Caixa "Tenho um código de emparelhamento"
+  function pairForm() {
+    const inp = h('input', { class: 'code-input pair', placeholder: 'XXXX-XXXX', maxlength: '9', autocapitalize: 'characters', spellcheck: 'false', 'aria-label': 'Código de emparelhamento' });
+    inp.addEventListener('input', () => { inp.value = inp.value.toUpperCase(); });
+    return h('details', { class: 'pair-box' }, h('summary', null, '🔑 Tenho um código de emparelhamento'),
+      h('p', { class: 'muted small' }, 'Num dispositivo já aprovado: ⚙️ Definições → Dispositivos → «Adicionar dispositivo». Escreve aqui o código que aparecer.'),
+      h('form', { class: 'stack', onsubmit: (e) => { e.preventDefault(); clearInterval(S.pendingTimer); ensureDevice(inp.value.trim()); } },
+        inp, h('button', { class: 'btn full', type: 'submit' }, 'Entrar com o código')));
+  }
+  function showPairError(msg) {
+    authScreen(h('div', { class: 'pending-ico' }, '🔑'), h('p', { class: 'center err' }, msg), pairForm(),
+      h('button', { class: 'btn ghost full', onclick: () => ensureDevice() }, 'Voltar'), h('button', { class: 'link muted', onclick: logout }, 'Sair'));
+    const d = document.querySelector('.pair-box'); if (d) d.open = true;
   }
   function showPending(res) {
     clearInterval(S.pendingTimer);
@@ -597,6 +612,7 @@
       h('p', { class: 'muted center small' }, 'No outro dispositivo vão aparecer 3 números: toca neste.'),
       status,
       h('div', { class: 'spinner' }),
+      pairForm(),
       h('details', { class: 'small muted' }, h('summary', null, 'Perdeste todos os teus dispositivos?'),
         h('p', null, 'Quem gere a app pode repor os dispositivos da tua conta no Supabase (ficheiro 05-repor-dispositivos.sql). Se tiveres a verificação em 2 passos ligada, entrar com o código também aprova este dispositivo.')),
       h('button', { class: 'link muted', type: 'button', onclick: () => { clearInterval(S.pendingTimer); logout(); } }, 'Cancelar e sair'));
@@ -660,8 +676,8 @@
           close();
           if (res === 'approved') toast(`✅ «${r.device_name}» aprovado`);
           else if (res === 'expired') toast('O pedido já tinha expirado.', 'warn');
-          else if (res === 'wrong_code') { toast('⛔ Número errado — pedido recusado e novos dispositivos bloqueados 24 h', 'warn', 6000); securityHint(true); }
-          else { toast('⛔ Entrada recusada e novos dispositivos bloqueados 24 h', 'ok', 5000); securityHint(false); }
+          else if (res === 'wrong_code') { toast('⛔ Número errado — esse dispositivo foi recusado e bloqueado 24 h', 'warn', 6000); securityHint(true); }
+          else { toast('⛔ Entrada recusada — esse dispositivo e a ligação dele ficam bloqueados 24 h', 'ok', 5000); securityHint(false); }
           if (S.views.definicoes) S.views.definicoes.update();
         } catch (e) { toast(e.message, 'err'); }
       };
@@ -681,7 +697,7 @@
   function securityHint(wrong) {
     modal('🔐 Protege a tua conta', h('div', { class: 'stack' },
       h('p', null, wrong ? 'Escolheste um número diferente do que aparecia no outro ecrã, por isso recusámos a entrada.' : 'Recusámos a entrada e expulsámos esse dispositivo.'),
-      h('p', null, 'Durante 24 h não chegam novos pedidos de entrada (podes desbloquear em Definições → Dispositivos). ',
+      h('p', null, 'Esse dispositivo e a ligação dele ficam bloqueados 24 h; os teus dispositivos continuam a funcionar (para adicionar um novo, usa um código de emparelhamento). ',
         h('strong', null, 'Se não foste tu, alguém sabe a tua password: muda-a já'), ' e liga a verificação em 2 passos.'),
       h('button', { class: 'btn', onclick: () => { document.querySelector('.modal-wrap:last-child .icon-btn').click(); S.tab = 'definicoes'; render('nav'); } }, 'Ir às Definições')));
   }
@@ -951,10 +967,26 @@
       parts.push(h('div', { class: 'section' }, h('h3', null, '📺 Onde ver em Portugal'), h('p', { class: 'muted' }, 'Sem informação para Portugal.')));
     }
     const links = [];
-    if (d.trailer && /^[A-Za-z0-9_-]{6,20}$/.test(d.trailer)) links.push(h('a', { class: 'btn ghost', href: `https://www.youtube.com/watch?v=${d.trailer}`, target: '_blank', rel: 'noopener noreferrer' }, '▶️ Trailer'));
+    if (d.trailer && /^[A-Za-z0-9_-]{6,20}$/.test(d.trailer)) links.push(h('button', { class: 'btn', onclick: () => openTrailer(d.trailer, d.title) }, '▶️ Ver trailer'));
     links.push(h('a', { class: 'btn ghost', href: `https://www.themoviedb.org/movie/${Number(tmdbId)}`, target: '_blank', rel: 'noopener noreferrer' }, 'TMDB ↗'));
     parts.push(h('div', { class: 'row wrap' }, links));
     return parts;
+  }
+  // Trailer dentro da app (YouTube em modo de privacidade reforçada)
+  function openTrailer(key, title) {
+    if (!/^[A-Za-z0-9_-]{6,20}$/.test(key)) return;
+    if (!online()) return toast('📴 O trailer precisa de internet.', 'warn');
+    const frame = h('iframe', {
+      class: 'trailer-frame', title: `Trailer — ${title || ''}`,
+      src: `https://www.youtube-nocookie.com/embed/${key}?autoplay=1&rel=0&modestbranding=1&playsinline=1`,
+      allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen', allowfullscreen: true,
+      referrerpolicy: 'strict-origin-when-cross-origin',
+      sandbox: 'allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox',
+    });
+    modal(`▶️ ${title || 'Trailer'}`, [
+      h('div', { class: 'trailer-wrap' }, frame),
+      h('div', { class: 'row end' }, h('a', { class: 'btn ghost small', href: `https://www.youtube.com/watch?v=${key}`, target: '_blank', rel: 'noopener noreferrer' }, 'Abrir no YouTube ↗')),
+    ], { wide: true });
   }
   function ratingBox(m, redraw) {
     const all = ratingsFor(m);
@@ -1099,28 +1131,59 @@
     };
   }
   function searchView() {
-    let timer, items = [];
+    let timer, items = [], genresList = lsGet('filmes.genres', null), runId = 0;
     const input = h('input', { type: 'search', class: 'big-search', placeholder: '🔍 Procura um filme…', 'aria-label': 'Procurar filme',
       oninput: () => { clearTimeout(timer); timer = setTimeout(run, 450); },
       onkeydown: (e) => { if (e.key === 'Enter') { clearTimeout(timer); run(); } } });
+    const genre = h('select', { 'aria-label': 'Género', onchange: () => run() });
+    const sort = h('select', { 'aria-label': 'Ordenar', onchange: () => run() },
+      [['popular', '🔥 Populares'], ['rating', '⭐ Mais bem avaliados'], ['recent', '🆕 Mais recentes']].map(([v, l]) => h('option', { value: v }, l)));
+    const chips = h('div', { class: 'genre-chips' });
     const msg = h('p', { class: 'muted' });
     const results = h('div', { class: 'grid' });
+    const drawGenres = () => {
+      const list = genresList || [];
+      const sel = genre.value;
+      fill(genre, h('option', { value: '' }, '🎭 Todos os géneros'), list.map((g) => h('option', { value: String(g.id) }, g.name)));
+      genre.value = sel;
+      fill(chips, list.map((g) => h('button', { class: `gchip ${genre.value === String(g.id) ? 'on' : ''}`,
+        onclick: () => { genre.value = genre.value === String(g.id) ? '' : String(g.id); drawGenres(); run(); } }, g.name)));
+    };
+    async function loadGenres() {
+      if (genresList || !online()) { drawGenres(); return; }
+      try { genresList = (await callFn('tmdb', { action: 'genres' })).genres || []; lsSet('filmes.genres', genresList); } catch { genresList = null; }
+      drawGenres();
+    }
     async function run() {
+      drawGenres();
       const qv = input.value.trim();
-      if (qv.length < 2) { items = []; msg.textContent = ''; v.update(); return; }
+      const gId = genre.value;
+      const gName = gId && genresList ? (genresList.find((g) => String(g.id) === gId) || {}).name : '';
+      sort.hidden = qv.length >= 2;   // a ordenação só se aplica a "descobrir"
       if (!online()) { msg.textContent = '📴 A pesquisa precisa de internet.'; return; }
+      const my = ++runId;
       msg.textContent = 'A procurar…';
       try {
-        const r = await callFn('tmdb', { action: 'search', query: qv });
-        if (input.value.trim() !== qv) return;
+        let r;
+        if (qv.length >= 2) {
+          r = await callFn('tmdb', { action: 'search', query: qv });
+          if (gName) r.results = (r.results || []).filter((m) => (m.genres || []).includes(gName));
+        } else {
+          r = await callFn('tmdb', { action: 'discover', genre: gId ? Number(gId) : 0, sort: sort.value });
+        }
+        if (my !== runId) return;
         items = r.results || [];
-        msg.textContent = items.length ? '' : 'Não encontrei nada. Tenta o título original em inglês.';
+        msg.textContent = items.length ? (qv.length >= 2 ? '' : `${gName ? `🎭 ${gName} · ` : ''}${sort.options[sort.selectedIndex].text}`)
+          : (gName ? `Nada encontrado em «${gName}». Tenta outro género ou tira o filtro.` : 'Não encontrei nada. Tenta o título original em inglês.');
         v.update();
-      } catch (e) { msg.textContent = isNetErr(e) ? '📴 Sem internet.' : e.message; }
+      } catch (e) { if (my === runId) msg.textContent = isNetErr(e) ? '📴 Sem internet.' : e.message; }
     }
-    const root = h('section', { class: 'view' }, h('div', { class: 'toolbar' }, input), msg, results, tmdbCredit());
+    const root = h('section', { class: 'view' },
+      h('div', { class: 'toolbar' }, input),
+      h('div', { class: 'toolbar' }, genre, sort),
+      chips, msg, results, tmdbCredit());
     const v = { root, update() { fillGrid(results, items.map((it) => tmdbCard(it, { ctx: 'search' }))); } };
-    setTimeout(() => input.focus(), 50);
+    setTimeout(() => { input.focus(); loadGenres().then(run); }, 50);
     return v;
   }
   function votesView() {
@@ -1236,6 +1299,19 @@
           h('li', null, 'O acesso é restrito a contas convidadas. Não são recolhidos dados de mais ninguém e não são partilhados com terceiros.'),
           h('li', null, 'Se és titular de direitos e queres que algum conteúdo seja retirado, abre um pedido (issue) no repositório do GitHub e será removido.'))));
   }
+  async function showPairCode() {
+    if (!online()) return toast('Precisas de internet.', 'warn');
+    let code;
+    try { code = await rpc('create_pairing_code'); } catch (e) { return toast(e.message, 'err'); }
+    const left = h('div', { class: 'muted small' });
+    const end = Date.now() + 10 * 60e3;
+    const tick = () => { const s = Math.max(0, Math.round((end - Date.now()) / 1000)); left.textContent = s ? `Válido durante ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} · só serve uma vez` : 'Expirou — cria outro.'; if (!s) clearInterval(t); };
+    const t = setInterval(tick, 1000); tick();
+    modal('🔑 Código de emparelhamento', h('div', { class: 'stack center' },
+      h('p', null, 'No dispositivo novo, entra com o teu utilizador e password. No ecrã de espera, toca em ', h('strong', null, '«Tenho um código de emparelhamento»'), ' e escreve:'),
+      h('div', { class: 'invite-code' }, code), left,
+      h('p', { class: 'muted tiny' }, '⚠️ Não envies este código a ninguém — quem o tiver (e a tua password) entra na tua conta.')), { onClose: () => clearInterval(t) });
+  }
   function activityBox() {
     const box = h('div', { class: 'stack' }, h('p', { class: 'muted' }, 'A carregar…'));
     (async () => {
@@ -1299,15 +1375,16 @@
       let list;
       try { list = await q(sb.from('devices').select('id,name,created_at,last_used').order('last_used', { ascending: false })); }
       catch { fill(box, h('p', { class: 'muted' }, '📴 Precisas de internet para ver os dispositivos.')); return; }
-      let blocked = null;
-      try { blocked = (await rpc('my_access')).devices_blocked_until; } catch { /* sem rede */ }
+      let blocks = 0;
+      try { blocks = Number((await rpc('my_access')).blocks) || 0; } catch { /* sem rede */ }
       fill(box,
-        blocked ? h('div', { class: 'banner off', style: { margin: '0' } },
-          h('div', null, `🔒 Novos dispositivos bloqueados até ${fmtDate(blocked)} (alguém recusou um pedido de entrada).`),
-          h('button', { class: 'btn small', style: { 'margin-top': '8px' }, onclick: async () => {
-            if (!(await confirmBox('Desbloquear a entrada de novos dispositivos? Faz isto só se fores tu a querer adicionar um dispositivo.', 'Desbloquear'))) return;
-            try { await rpc('unblock_new_devices'); toast('🔓 Desbloqueado'); S.views.definicoes.update(); } catch (e) { toast(e.message, 'err'); }
-          } }, '🔓 Desbloquear')) : null,
+        h('button', { class: 'btn', onclick: showPairCode }, '➕ Adicionar dispositivo (código)'),
+        blocks ? h('div', { class: 'banner off', style: { margin: '0' } },
+          h('div', null, `⛔ ${plural(blocks, 'bloqueio ativo', 'bloqueios ativos')} (dispositivos/ligações que recusaste nas últimas 24 h).`),
+          h('button', { class: 'btn small ghost', style: { 'margin-top': '8px' }, onclick: async () => {
+            if (!(await confirmBox('Limpar os bloqueios? Faz isto só se recusaste um dispositivo teu por engano.', 'Limpar bloqueios'))) return;
+            try { await rpc('clear_my_blocks'); toast('Bloqueios limpos'); S.views.definicoes.update(); } catch (e) { toast(e.message, 'err'); }
+          } }, 'Limpar bloqueios')) : null,
         h('p', { class: 'muted small' }, 'Saber a tua password não chega para entrar: um dispositivo novo tem de ser aprovado aqui, num destes, escolhendo o número certo.'),
         list.map((d) => {
           const me = d.id === S.deviceId;
