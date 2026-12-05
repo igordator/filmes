@@ -14,7 +14,7 @@
     auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'filmes-auth' },
   });
 
-  const VERSION = '2.3.4';
+  const VERSION = '2.3.5';
   // Idioma escolhido neste dispositivo (app + títulos/descrições dos filmes)
   const LANG = (() => { try { const l = JSON.parse(localStorage.getItem('filmes.lang')); return l === 'en-US' ? 'en-US' : 'pt-PT'; } catch { return 'pt-PT'; } })();
   const LOCALE = LANG === 'en-US' ? 'en-GB' : 'pt-PT';
@@ -1195,7 +1195,7 @@
     if (t === 'person' || t === 'collection') return cached(`t:${ctx}:${t}:${it.id}`, JSON.stringify([it.title, it.poster_path]), () => buildOtherCard(it));
     const inList = S.profileId ? findInProfile(it.id, S.profileId, t) : null;
     const sig = JSON.stringify([S.profileId, inList && inList.status, isNew, it.title, it.poster_path]);
-    return cached(`t:${ctx}:${t}:${it.id}`, sig, () => buildTmdbCard(it, inList, isNew));
+    return cached(`t:${ctx}:${t}:${it.id}`, sig, () => buildTmdbCard(it, inList, isNew, ctx));
   }
   // Pessoa (actor/realizador) ou saga — abre a página própria
   function buildOtherCard(it) {
@@ -1208,9 +1208,25 @@
         h('div', { class: 'meta' }, person ? ({ Acting: 'Atores', Directing: 'Realização', Writing: 'Argumento', Production: 'Produção' }[it.department] || it.department || 'Pessoa') : 'Saga'),
         person && it.known_for && it.known_for.length ? h('div', { class: 'muted tiny', translate: 'no' }, it.known_for.join(' · ')) : null));
   }
-  function buildTmdbCard(it, inList, isNew) {
+  function buildTmdbCard(it, inList, isNew, ctx) {
     const open = () => openDetails(it.id, null, it, mtOf(it));
-    const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
+    // «Quero ver» / «Já vi»: o cartão muda logo ali (também nas sagas e nas páginas de pessoas, que não são redesenhadas)
+    const add = (status) => async (e) => {
+      e.stopPropagation();
+      const card = e.currentTarget.closest('.card'), btns = [...card.querySelectorAll('.card-actions .btn')];
+      const x = e.clientX, y = e.clientY;
+      btns.forEach((b) => { b.disabled = true; });
+      const ok = await addMovie(it, status);
+      if (!ok) { btns.forEach((b) => { b.disabled = false; }); return; }
+      let fresh = card;
+      const host = card.closest('.details');
+      if (card.isConnected && host && host.redraw) { host.redraw(); fresh = tmdbCard(it, { isNew, ctx }); }   // saga: também atualiza o «Juntar a saga toda (n)»
+      else if (card.isConnected) { fresh = tmdbCard(it, { isNew, ctx }); if (fresh !== card) card.replaceWith(fresh); }
+      const tag = fresh.querySelector('.in-list');
+      if (tag) { tag.classList.remove('pop'); void tag.offsetWidth; tag.classList.add('pop'); }
+      if (FEST && FEST.burst) FEST.burst(x, y);
+      toast(status === 'visto' ? `✅ ${it.title} → ${L('já visto', 'watched')}` : `🍿 ${it.title} → ${curProfile().name}`);
+    };
     return h('article', { class: 'card', tabindex: '0', onclick: open, onkeydown: (e) => { if (e.key === 'Enter') open(); } },
       h('div', { class: 'poster-wrap' }, posterEl(it.poster_path, it.title),
         it.vote_average ? h('span', { class: 'score' }, `★ ${it.vote_average}`) : null),
@@ -1221,8 +1237,8 @@
         h('div', { class: 'genres' }, (it.genres || []).slice(0, 2).map((g) => h('span', { class: 'g' }, g))),
         h('div', { class: 'card-actions' }, inList
           ? h('span', { class: 'in-list' }, { visto: '✅ Já visto', a_ver: '⏸️ A meio', desisti: '🚫 Desisti' }[inList.status] || '🍿 Na lista')
-          : [h('button', { class: 'btn small', onclick: stop(() => addMovie(it, 'quero_ver')) }, '＋ Quero ver'),
-             h('button', { class: 'btn small ghost', onclick: stop(() => addMovie(it, 'visto')) }, '✓ Já vi')])));
+          : [h('button', { class: 'btn small', onclick: add('quero_ver') }, '＋ Quero ver'),
+             h('button', { class: 'btn small ghost', onclick: add('visto') }, '✓ Já vi')])));
   }
 
   /* -------------------------------- detalhes -------------------------------- */
@@ -1447,6 +1463,7 @@
               } }, `＋ ${L('Juntar a saga toda', 'Add the whole saga')} (${missing.length})`) : null)),
           h('div', { class: 'grid' }, parts.map((m, i) => { const el = tmdbCard(m, { ctx: `c${id}` }); el.dataset.n = String(i + 1); return el; })));
       };
+      body.redraw = draw;
       draw();
     } catch (e) { fill(body, h('p', { class: 'muted' }, isNetErr(e) ? '📴 Sem internet.' : e.message)); }
   }

@@ -724,10 +724,11 @@
     const svg = document.createElementNS(SVGNS, 'svg');
     svg.setAttribute('class', caps.motion ? 'snowcap' : 'snowcap still'); svg.setAttribute('aria-hidden', 'true');
     const hh = capH + Math.max(ice + 16, Math.min(rad, maxT * 1.6)) + 4;
-    const top = btn ? 0 : 26;                                     // espaço extra em cima (para o boneco de neve)
+    const withMan = el.classList.contains('welcome') && w > 220;
+    const top = withMan ? 26 : 0;                                 // espaço extra em cima (só para o boneco de neve)
     svg.setAttribute('width', String(w + oh * 2)); svg.setAttribute('height', String(hh + top));
     svg.setAttribute('viewBox', `${-oh} ${-top} ${w + oh * 2} ${hh + top}`);
-    svg.style.left = `${-oh}px`; svg.style.top = inside ? '0px' : `${-capH - top}px`;
+    svg.style.left = `${-oh}px`; svg.style.top = inside ? `${-top}px` : `${-capH - top}px`;
     const mk = (tag, attrs) => { const n = document.createElementNS(SVGNS, tag); for (const k in attrs) n.setAttribute(k, attrs[k]); return n; };
     const defs = mk('defs', {});
     const g1 = mk('linearGradient', { id: `${id}a`, x1: '0', y1: '0', x2: '0', y2: '1' });
@@ -773,7 +774,7 @@
     }
     svg.append(st.glit);
     // um bonequinho de neve no cartão de boas-vindas (toca-lhe!)
-    if (el.classList.contains('welcome') && w > 220) {
+    if (withMan) {
       st.manX = w - Math.max(M + 26, w * 0.12); st.T0man = thick0(st.manX);
       const bx = st.manX, by = base(bx) - thick0(bx) + 2;
       const man = mk('g', { class: 'snowman' });
@@ -1011,6 +1012,7 @@
 
   window.FILMES_FESTAS = Object.freeze({
     COUNTRIES, FESTAS, current, upcoming, countdown, start, stop, decorate, celebrate, setSound, play,
+    burst: (x, y) => { if (!active) return; if (cv) addBurst(x, y, false); tapSound(x); },   // pequena festa num ponto (ex.: «Já vi»)
     active: () => active, running: () => !!cv, _count: () => parts.length, _parts: () => parts, _sound: () => ({ on: SND.on, loaded: [...SND.bufs.keys()], ctx: SND.ctx ? SND.ctx.state : null }),
   });
 })();
