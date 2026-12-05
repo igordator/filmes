@@ -14,7 +14,7 @@
     auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'filmes-auth' },
   });
 
-  const VERSION = '2.2.0';
+  const VERSION = '2.3.0';
   // Idioma escolhido neste dispositivo (app + títulos/descrições dos filmes)
   const LANG = (() => { try { const l = JSON.parse(localStorage.getItem('filmes.lang')); return l === 'en-US' ? 'en-US' : 'pt-PT'; } catch { return 'pt-PT'; } })();
   const LOCALE = LANG === 'en-US' ? 'en-GB' : 'pt-PT';
@@ -74,6 +74,11 @@
   const fmtDate = (iso) => (iso ? new Date(iso).toLocaleString(LOCALE, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
   const fmtDay = (d) => (d ? new Date(d + 'T12:00:00').toLocaleDateString(LOCALE, { day: 'numeric', month: 'long', year: 'numeric' }) : '');
   const fmtRuntime = (m) => (m ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}min` : '');
+  // Tipos: 'movie' (filme) ou 'tv' (série) — a TMDB usa os mesmos números para os dois
+  const mtOf = (x) => (x && x.media_type === 'tv' ? 'tv' : 'movie');
+  const keyOf = (x) => `${mtOf(x)}:${x.tmdb_id ?? x.id}`;
+  const sameItem = (a, b) => a.tmdb_id === b.tmdb_id && mtOf(a) === mtOf(b);
+  const epText = (m) => (m && m.ep_number ? `T${m.ep_season || 1}·E${m.ep_number}` : '');
   // Estados: quero_ver · a_ver (parei a meio) · visto · desisti (vi uma parte e não acabei)
   const toSeeGroup = (s) => s === 'quero_ver' || s === 'a_ver';
   const tabOf = (s) => (toSeeGroup(s) ? 'quero_ver' : 'visto');
@@ -165,13 +170,20 @@
   }
 
   // Fila de alterações feitas sem internet
-  const getQueue = () => lsGet(K('queue'), { batches: [], ratings: [] });
-  const setQueue = (qd) => lsSet(K('queue'), qd);
+  // leitura com memória (não volta a fazer JSON.parse para cada cartão); quem altera usa uma cópia nova
+  let qMemo = { raw: undefined, obj: null };
+  const getQueue = () => {
+    let raw = null; try { raw = localStorage.getItem(K('queue')); } catch { /* sem storage */ }
+    if (raw !== qMemo.raw || !qMemo.obj) qMemo = { raw, obj: lsGet(K('queue'), { batches: [], ratings: [] }) };
+    return qMemo.obj;
+  };
+  const getQueueFresh = () => lsGet(K('queue'), { batches: [], ratings: [] });
+  const setQueue = (qd) => { lsSet(K('queue'), qd); qMemo = { raw: undefined, obj: null }; };
   const queueSize = () => { const qd = getQueue(); return qd.batches.reduce((n, b) => n + b.ops.length, 0) + qd.ratings.length; };
 
   function summaryFor(op) {
     const t = op.title || (op.movie && op.movie.title) || 'filme';
-    const at = op.progress_s ? ` aos ${fmtTime(op.progress_s)}` : '';
+    const at = op.ep_number ? ` em ${epText(op)}` : op.progress_s ? ` aos ${fmtTime(op.progress_s)}` : '';
     if (op.type === 'add') {
       if (op.status === 'a_ver') return `➕ Adicionar «${t}» — ⏸️ parei${at}`;
       if (op.status === 'desisti') return `➕ Adicionar «${t}» — 🚫 desisti${at}`;
@@ -185,30 +197,33 @@
     return `🗑️ Remover «${t}»`;
   }
   function queueOp(pid, op) {
-    const qd = getQueue();
+    const qd = getQueueFresh();
     let b = qd.batches.find((x) => x.profile_id === pid);
     if (!b) { b = { profile_id: pid, batch_id: crypto.randomUUID(), made_at: op.at, ops: [] }; qd.batches.push(b); }
-    const addIdx = b.ops.findIndex((o) => o.type === 'add' && o.tmdb_id === op.tmdb_id);
+    const addIdx = b.ops.findIndex((o) => o.type === 'add' && sameItem(o, op));
     if (addIdx >= 0 && op.type === 'remove') {
-      b.ops = b.ops.filter((o) => o.tmdb_id !== op.tmdb_id);          // adicionou e removeu offline → anula
+      b.ops = b.ops.filter((o) => !sameItem(o, op));                  // adicionou e removeu offline → anula
     } else if (addIdx >= 0 && op.type === 'status') {
-      b.ops[addIdx].status = op.status; b.ops[addIdx].progress_s = op.progress_s ?? null; b.ops[addIdx].summary = summaryFor(b.ops[addIdx]);
+      Object.assign(b.ops[addIdx], { status: op.status, progress_s: op.progress_s ?? null, ep_season: op.ep_season ?? null, ep_number: op.ep_number ?? null });
+      b.ops[addIdx].summary = summaryFor(b.ops[addIdx]);
     } else {
-      b.ops = b.ops.filter((o) => !(o.tmdb_id === op.tmdb_id && o.type === 'status' && op.type !== 'add'));
+      b.ops = b.ops.filter((o) => !(sameItem(o, op) && o.type === 'status' && op.type !== 'add'));
       b.ops.push(op);
     }
     qd.batches = qd.batches.filter((x) => x.ops.length);
     setQueue(qd);
   }
 
-  // Títulos/descrições/géneros dos filmes das listas no idioma escolhido (guardados neste dispositivo)
-  const LOC_KEY = `filmes.loc.${LANG}`;
+  // Títulos, descrições, géneros E POSTERS dos filmes/séries das listas no idioma escolhido (guardados neste dispositivo)
+  const LOC_KEY = `filmes.loc2.${LANG}`;
+  try { localStorage.removeItem(`filmes.loc.${LANG}`); } catch { /* versão antiga, sem posters */ }
   let LOC = lsGet(LOC_KEY, {});
   const locMissing = new Set();
   function localize(m) {
-    const l = LOC[m.tmdb_id];
-    if (!l) { if (online()) { locMissing.add(m.tmdb_id); scheduleLocalize(); } return m; }
-    return { ...m, title: l.title || m.title, overview: l.overview || m.overview, genres: (l.genres && l.genres.length) ? l.genres : m.genres };
+    const k = keyOf(m), l = LOC[k];
+    if (!l) { if (online()) { locMissing.add(k); scheduleLocalize(); } return m; }
+    return { ...m, title: l.title || m.title, overview: l.overview || m.overview, genres: (l.genres && l.genres.length) ? l.genres : m.genres,
+      poster_path: l.poster_path || m.poster_path, backdrop_path: l.backdrop_path || m.backdrop_path };
   }
   function scheduleLocalize() {
     if (S.locTimer || Date.now() - (S.locFailAt || 0) < 5 * 60e3) return;
@@ -219,31 +234,50 @@
       if (!ids.length || !online()) return;
       try {
         const r = await callFn('tmdb', { lang: LANG, region: COUNTRY, action: 'localize', ids });
-        for (const id of ids) LOC[id] = (r.items || {})[id] || { title: '', overview: '', genres: [] };
+        for (const id of ids) LOC[id] = (r.items || {})[id] || { title: '', overview: '', genres: [], poster_path: null, backdrop_path: null };
         lsSet(LOC_KEY, LOC);
+        S.locRev = (S.locRev || 0) + 1;
         render();
       } catch { S.locFailAt = Date.now(); /* tenta daqui a 5 min */ }
     }, 300);
   }
   // Filmes de um perfil = servidor + alterações offline ainda por enviar
+  let vmMemo = {};
   function viewMovies(pid) {
+    getQueue();
+    if (vmMemo.pid === pid && vmMemo.movies === D().movies && vmMemo.q === qMemo.raw && vmMemo.loc === S.locRev) return vmMemo.res.slice();
+    const res = viewMoviesNow(pid);
+    vmMemo = { pid, movies: D().movies, q: qMemo.raw, loc: S.locRev, res };
+    return res.slice();
+  }
+  function viewMoviesNow(pid) {
     const map = new Map();
-    for (const m of D().movies) if (m.profile_id === pid) map.set(m.tmdb_id, localize(m));
+    for (const m of D().movies) if (m.profile_id === pid) map.set(keyOf(m), localize(m));
     for (const b of getQueue().batches) if (b.profile_id === pid) for (const op of b.ops) {
-      const cur = map.get(op.tmdb_id);
+      const k = keyOf(op), cur = map.get(k);
       if (op.type === 'add' && !cur) {
-        map.set(op.tmdb_id, { ...op.movie, id: `local-${op.tmdb_id}`, tmdb_id: op.tmdb_id, profile_id: pid,
-          status: op.status, progress_s: op.progress_s ?? null, added_by: S.uid, added_at: op.at, pending: 'add' });
-      } else if (op.type === 'status' && cur) { cur.status = op.status; cur.progress_s = op.progress_s ?? null; cur.pending = cur.pending || 'status'; }
+        map.set(k, localize({ ...op.movie, id: `local-${k}`, tmdb_id: op.tmdb_id, media_type: mtOf(op), profile_id: pid,
+          status: op.status, progress_s: op.progress_s ?? null, ep_season: op.ep_season ?? null, ep_number: op.ep_number ?? null,
+          added_by: S.uid, added_at: op.at, pending: 'add' }));
+      } else if (op.type === 'status' && cur) {
+        Object.assign(cur, { status: op.status, progress_s: op.progress_s ?? null, ep_season: op.ep_season ?? null, ep_number: op.ep_number ?? null });
+        cur.pending = cur.pending || 'status';
+      }
       else if (op.type === 'remove' && cur) cur.pending = 'remove';
     }
     return [...map.values()];
   }
-  const findInProfile = (tmdbId, pid = S.profileId) => viewMovies(pid).find((m) => m.tmdb_id === tmdbId);
+  const findInProfile = (tmdbId, pid = S.profileId, mt = 'movie') => viewMovies(pid).find((m) => m.tmdb_id === tmdbId && mtOf(m) === mt);
 
+  let rIdx = { src: null, map: new Map() };
   function ratingsFor(m) {
-    const list = D().ratings.filter((r) => r.movie_id === m.id).map((r) => ({ ...r }));
-    const qr = getQueue().ratings.find((r) => r.profile_id === m.profile_id && r.tmdb_id === m.tmdb_id);
+    if (rIdx.src !== D().ratings) {
+      const map = new Map();
+      for (const r of D().ratings) { if (!map.has(r.movie_id)) map.set(r.movie_id, []); map.get(r.movie_id).push(r); }
+      rIdx = { src: D().ratings, map };
+    }
+    const list = (rIdx.map.get(m.id) || []).map((r) => ({ ...r }));
+    const qr = getQueue().ratings.find((r) => r.profile_id === m.profile_id && sameItem(r, m));
     if (qr) {
       const mine = list.find((r) => r.user_id === S.uid);
       if (mine) Object.assign(mine, { stars: qr.stars, note: qr.note, pending: true });
@@ -263,6 +297,7 @@
       backdrop_path: m.backdrop_path && SAFE_PATH.test(m.backdrop_path) ? m.backdrop_path : null,
       release_date: /^\d{4}-\d{2}-\d{2}$/.test(m.release_date || '') ? m.release_date : null,
       runtime: Number.isInteger(m.runtime) ? m.runtime : null,
+      seasons: Number.isInteger(m.seasons) ? m.seasons : null,
       vote_average: typeof m.vote_average === 'number' ? Math.min(10, Math.round(m.vote_average * 10) / 10) : null,
     };
   }
@@ -284,23 +319,30 @@
     return true;
   }
   const progOf = (op) => (op.status === 'a_ver' || op.status === 'desisti') && Number.isFinite(op.progress_s) ? op.progress_s : null;
+  const epOf = (op) => (mtOf(op) === 'tv' && (op.status === 'a_ver' || op.status === 'desisti') && Number.isInteger(op.ep_number)
+    ? { ep_season: op.ep_season ?? 1, ep_number: op.ep_number } : { ep_season: null, ep_number: null });
   async function onlineOp(pid, op) {
     if (op.type === 'add') {
       const { error } = await sb.from('movies').insert({
-        profile_id: pid, tmdb_id: op.tmdb_id, status: op.status, progress_s: progOf(op),
+        profile_id: pid, tmdb_id: op.tmdb_id, media_type: mtOf(op), status: op.status, progress_s: progOf(op), ...epOf(op),
         watched_at: tabOf(op.status) === 'visto' ? op.at : null, ...cleanMovie(op.movie),
       });
-      if (error) throw new Error(error.code === '23505' ? 'Esse filme já está nesta lista.' : error.message);
+      if (error) throw new Error(error.code === '23505' ? (mtOf(op) === 'tv' ? 'Essa série já está nesta lista.' : 'Esse filme já está nesta lista.') : error.message);
     } else if (op.type === 'status') {
-      await q(sb.from('movies').update({ status: op.status, progress_s: progOf(op), watched_at: tabOf(op.status) === 'visto' ? op.at : null })
-        .eq('profile_id', pid).eq('tmdb_id', op.tmdb_id));
+      await q(sb.from('movies').update({ status: op.status, progress_s: progOf(op), ...epOf(op), watched_at: tabOf(op.status) === 'visto' ? op.at : null })
+        .eq('profile_id', pid).eq('media_type', mtOf(op)).eq('tmdb_id', op.tmdb_id));
     } else if (op.type === 'remove') {
-      await q(sb.from('movies').delete().eq('profile_id', pid).eq('tmdb_id', op.tmdb_id));
+      await q(sb.from('movies').delete().eq('profile_id', pid).eq('media_type', mtOf(op)).eq('tmdb_id', op.tmdb_id));
     }
   }
-  const withProg = (op, p) => (Number.isFinite(p) && (op.status === 'a_ver' || op.status === 'desisti') ? { ...op, progress_s: p } : op);
-  const addMovie = (item, status, prog) => doOp(S.profileId, withProg({ type: 'add', tmdb_id: item.id ?? item.tmdb_id, status, title: item.title, movie: cleanMovie(item) }, prog));
-  const setStatus = (m, status, prog) => doOp(m.profile_id, withProg({ type: 'status', tmdb_id: m.tmdb_id, status, title: m.title }, prog));
+  // prog = segundos (filme) ou { s: temporada, e: episódio } (série)
+  const withProg = (op, p) => {
+    if (op.status !== 'a_ver' && op.status !== 'desisti') return op;
+    if (p && typeof p === 'object' && Number.isInteger(p.e)) return { ...op, ep_season: p.s ?? 1, ep_number: p.e };
+    return Number.isFinite(p) ? { ...op, progress_s: p } : op;
+  };
+  const addMovie = (item, status, prog) => doOp(S.profileId, withProg({ type: 'add', tmdb_id: item.tmdb_id ?? item.id, media_type: mtOf(item), status, title: item.title, movie: cleanMovie(item) }, prog));
+  const setStatus = (m, status, prog) => doOp(m.profile_id, withProg({ type: 'status', tmdb_id: m.tmdb_id, media_type: mtOf(m), status, title: m.title }, prog));
 
   // Janela para escolher o tempo onde se parou (horas + minutos, com barra se soubermos a duração)
   function timeDialog({ title, intro, runtime, initial, optional }) {
@@ -343,8 +385,52 @@
       [hI, mI].forEach((el) => el.addEventListener('keydown', (e) => { if (e.key === 'Enter') save(); }));
     });
   }
-  // «Parei a meio» / «Desisti» — pergunta o tempo e guarda (filme já na lista ou novo)
+  // Série: em que temporada e episódio ficaste (usa a lista de temporadas da TMDB quando existe)
+  function episodeDialog({ title, intro, seasonList, initial, optional }) {
+    return new Promise((resolve) => {
+      let answered = false;
+      const list = (seasonList || []).filter((x) => x.n > 0);
+      const sI = list.length
+        ? h('select', { class: 't-sel', 'aria-label': 'Temporada' }, list.map((x) => h('option', { value: String(x.n) }, `${L('Temporada', 'Season')} ${x.n}`)))
+        : h('input', { type: 'number', inputmode: 'numeric', min: '1', max: '200', class: 't-num', 'aria-label': 'Temporada' });
+      const eI = h('input', { type: 'number', inputmode: 'numeric', min: '1', max: '5000', class: 't-num', 'aria-label': 'Episódio' });
+      sI.value = String((initial && initial.s) || (list[0] && list[0].n) || 1);
+      eI.value = String((initial && initial.e) || 1);
+      const info = h('p', { class: 'muted small t-info' });
+      const err = h('p', { class: 'err', hidden: true });
+      const eps = () => (list.find((x) => String(x.n) === sI.value) || {}).eps || null;
+      const showInfo = () => { err.hidden = true; const n = eps(); info.textContent = n ? L(`Esta temporada tem ${n} episódios.`, `This season has ${n} episodes.`) : ''; eI.max = String(n || 5000); };
+      sI.addEventListener('input', showInfo); sI.addEventListener('change', showInfo); eI.addEventListener('input', () => { err.hidden = true; });
+      const finish = (v) => { answered = true; close(); resolve(v); };
+      const save = () => {
+        const s = parseInt(sI.value, 10), e = parseInt(eI.value, 10), n = eps();
+        if (!(s >= 0 && s <= 200 && e >= 1 && e <= (n || 5000))) { err.hidden = false; err.textContent = n ? L(`O episódio tem de ser entre 1 e ${n}.`, `The episode must be between 1 and ${n}.`) : 'Esse episódio não parece certo.'; return; }
+        finish({ p: { s, e } });
+      };
+      const close = modal(title, [
+        intro ? h('p', null, intro) : null,
+        h('div', { class: 't-row' }, h('span', null, L('T', 'S')), sI, h('span', null, 'E'), eI),
+        info, err,
+        h('div', { class: 'row end wrap' },
+          optional ? h('button', { class: 'btn ghost', onclick: () => finish({ p: null }) }, 'Sem episódio') : h('button', { class: 'btn ghost', onclick: () => finish(null) }, 'Cancelar'),
+          h('button', { class: 'btn', onclick: save }, 'Guardar')),
+      ], { onClose: () => { if (!answered) resolve(null); } });
+      showInfo();
+      setTimeout(() => eI.focus(), 50);
+      eI.addEventListener('keydown', (e) => { if (e.key === 'Enter') save(); });
+    });
+  }
+  // «Parei a meio» / «Desisti» — pergunta o tempo (filme) ou o episódio (série) e guarda
   async function stopAt(m, status, isNew) {
+    if (mtOf(m) === 'tv') {
+      const r = await episodeDialog(status === 'a_ver'
+        ? { title: '📺 Onde vais na série?', intro: `Em que episódio de «${m.title}» paraste?`, seasonList: m.season_list, initial: m.ep_number ? { s: m.ep_season, e: m.ep_number } : null }
+        : { title: '🚫 Desisti desta série', intro: 'Até que episódio aguentaste? (opcional)', seasonList: m.season_list, initial: m.ep_number ? { s: m.ep_season, e: m.ep_number } : null, optional: true });
+      if (!r) return false;
+      const ok = isNew ? await addMovie(m, status, r.p) : await setStatus(m, status, r.p);
+      if (ok) toast(status === 'a_ver' ? `📺 Guardado: vais em ${epText({ ep_season: r.p.s, ep_number: r.p.e })}` : '🚫 Marcado como «desisti»');
+      return ok;
+    }
     const r = await timeDialog(status === 'a_ver'
       ? { title: '⏸️ Parei a meio', intro: `Até onde viste «${m.title}»?`, runtime: m.runtime, initial: m.progress_s }
       : { title: '🚫 Desisti deste filme', intro: 'Até onde aguentaste? (opcional)', runtime: m.runtime, initial: m.progress_s, optional: true });
@@ -353,7 +439,7 @@
     if (ok) toast(status === 'a_ver' ? `⏸️ Guardado: paraste aos ${fmtTime(r.s)}` : '🚫 Marcado como «desisti»');
     return ok;
   }
-  const removeMovie = (m) => doOp(m.profile_id, { type: 'remove', tmdb_id: m.tmdb_id, title: m.title });
+  const removeMovie = (m) => doOp(m.profile_id, { type: 'remove', tmdb_id: m.tmdb_id, media_type: mtOf(m), title: m.title });
 
   async function saveRating(m, stars, note) {
     note = (note || '').slice(0, 2000);
@@ -363,9 +449,9 @@
         await loadAll(); toast('⭐ Avaliação guardada'); return;
       } catch (e) { if (!isNetErr(e)) { toast(e.message, 'err'); return; } }
     }
-    const qd = getQueue();
-    qd.ratings = qd.ratings.filter((r) => !(r.profile_id === m.profile_id && r.tmdb_id === m.tmdb_id));
-    qd.ratings.push({ profile_id: m.profile_id, tmdb_id: m.tmdb_id, stars: stars || null, note: note || null, at: new Date().toISOString() });
+    const qd = getQueueFresh();
+    qd.ratings = qd.ratings.filter((r) => !(r.profile_id === m.profile_id && sameItem(r, m)));
+    qd.ratings.push({ profile_id: m.profile_id, tmdb_id: m.tmdb_id, media_type: mtOf(m), stars: stars || null, note: note || null, at: new Date().toISOString() });
     setQueue(qd);
     toast('📴 Avaliação guardada — sincroniza quando estiveres online', 'warn');
     render();
@@ -377,7 +463,7 @@
     S.flushing = true;
     let proposed = 0, applied = 0;
     try {
-      for (const b of getQueue().batches) {
+      for (const b of getQueueFresh().batches) {
         const sentCount = b.ops.length;
         try {
           const res = await rpc('submit_offline_changes', { p_profile: b.profile_id, p_batch: b.batch_id, p_made_at: b.made_at, p_ops: b.ops });
@@ -390,16 +476,16 @@
         }
       }
       if (proposed || applied) await loadAll();
-      const qd = getQueue();
+      const qd = getQueueFresh();
       const keep = [];
       for (const r of qd.ratings) {
-        const m = D().movies.find((x) => x.profile_id === r.profile_id && x.tmdb_id === r.tmdb_id);
+        const m = D().movies.find((x) => x.profile_id === r.profile_id && sameItem(x, r));
         if (m) {
           try { await q(sb.from('ratings').upsert({ movie_id: m.id, user_id: S.uid, stars: r.stars, note: r.note, updated_at: r.at })); applied++; }
           catch (e) { if (isNetErr(e)) { keep.push(r); } }
         } else if (Date.now() - Date.parse(r.at) < 30 * 864e5) keep.push(r);   // o filme ainda está em votação
       }
-      const qd2 = getQueue(); qd2.ratings = keep; setQueue(qd2);
+      const qd2 = getQueueFresh(); qd2.ratings = keep; setQueue(qd2);
       if (proposed) toast(`🗳️ ${plural(proposed, 'alteração feita offline foi enviada', 'alterações feitas offline foram enviadas')} para votação`, 'ok', 5000);
       else if (applied) toast(`✅ ${plural(applied, 'alteração offline sincronizada', 'alterações offline sincronizadas')}`);
       await loadAll();
@@ -408,7 +494,7 @@
     } finally { S.flushing = false; render(); }
   }
   function dropSent(batchId, count) {
-    const qd = getQueue();
+    const qd = getQueueFresh();
     const b = qd.batches.find((x) => x.batch_id === batchId);
     if (b) {
       b.ops = b.ops.slice(count);
@@ -1057,12 +1143,12 @@
   const cardCache = new Map();
   function cached(key, sig, build) {
     const hit = cardCache.get(key);
-    if (hit && hit.sig === sig) return hit.el;
+    if (hit && hit.sig === sig) { cardCache.delete(key); cardCache.set(key, hit); return hit.el; }   // LRU: o mais usado fica
     const el = build();
     el.classList.add('enter');
     el.addEventListener('animationend', () => el.classList.remove('enter'), { once: true });
     cardCache.set(key, { sig, el });
-    if (cardCache.size > 600) cardCache.delete(cardCache.keys().next().value);
+    if (cardCache.size > 2000) cardCache.delete(cardCache.keys().next().value);
     return el;
   }
   function progressBar(m) {
@@ -1075,11 +1161,11 @@
   function starsText(n) { return n ? '★'.repeat(n) + '☆'.repeat(5 - n) : ''; }
   function movieCard(m) {
     const rs = ratingsFor(m).filter((r) => r.stars);
-    const sig = JSON.stringify([m.title, m.status, m.progress_s, m.pending, m.poster_path, m.vote_average, m.genres, m.added_by, m.runtime, isShared(m.profile_id), rs.map((r) => [r.user_id, r.stars]), memberName(m.added_by)]);
-    return cached(`m:${m.profile_id}:${m.tmdb_id}`, sig, () => buildMovieCard(m, rs));
+    const sig = JSON.stringify([m.title, m.status, m.progress_s, m.ep_season, m.ep_number, m.media_type, m.pending, m.poster_path, m.vote_average, m.genres, m.added_by, m.runtime, isShared(m.profile_id), rs.map((r) => [r.user_id, r.stars]), memberName(m.added_by)]);
+    return cached(`m:${m.profile_id}:${keyOf(m)}`, sig, () => buildMovieCard(m, rs));
   }
   function buildMovieCard(m, rs) {
-    const open = () => openDetails(m.tmdb_id, m);
+    const open = () => openDetails(m.tmdb_id, m, null, mtOf(m));
     return h('article', { class: `card ${m.pending ? 'pending' : ''} ${m.pending === 'remove' ? 'removing' : ''}`, tabindex: '0', onclick: open, onkeydown: (e) => { if (e.key === 'Enter') open(); } },
       h('div', { class: 'poster-wrap' }, posterEl(m.poster_path, m.title),
         m.vote_average ? h('span', { class: 'score' }, `★ ${m.vote_average}`) : null,
@@ -1094,31 +1180,44 @@
         }, tabOf(m.status) === 'visto' ? '↩' : '✓'),
         progressBar(m)),
       m.pending === 'remove' ? h('span', { class: 'badge pend' }, '⏳ remoção pendente')
-        : m.status === 'a_ver' ? h('span', { class: 'badge st-a' }, `${m.pending ? '⏳ ' : ''}⏸️ ${fmtTime(m.progress_s)}`)
+        : m.status === 'a_ver' ? h('span', { class: 'badge st-a' }, `${m.pending ? '⏳ ' : ''}${mtOf(m) === 'tv' ? `📺 ${epText(m) || '…'}` : `⏸️ ${fmtTime(m.progress_s)}`}`)
           : m.status === 'desisti' ? h('span', { class: 'badge st-d' }, `${m.pending ? '⏳ ' : ''}🚫 Desisti`)
             : m.pending ? h('span', { class: 'badge pend' }, '⏳ pendente') : null,
       h('div', { class: 'card-body' },
         h('h3', { translate: 'no' }, m.title),
-        h('div', { class: 'meta' }, [year(m.release_date), fmtRuntime(m.runtime)].filter(Boolean).join(' · ')),
+        h('div', { class: 'meta' }, [mtOf(m) === 'tv' ? '📺 Série' : '', year(m.release_date), mtOf(m) === 'tv' ? (m.seasons ? `${m.seasons} T` : '') : fmtRuntime(m.runtime)].filter(Boolean).join(' · ')),
         h('div', { class: 'genres' }, (m.genres || []).slice(0, 2).map((g) => h('span', { class: 'g' }, g))),
         h('div', { class: 'by' }, `${isShared(m.profile_id) ? `por ${memberName(m.added_by)}` : ''}`),
         rs.length ? h('div', { class: 'stars-mini' }, rs.map((r) => h('span', null, `${memberName(r.user_id).slice(0, 10)} ${starsText(r.stars)}`))) : null));
   }
   function tmdbCard(it, { isNew = false, ctx = '' } = {}) {
-    const inList = S.profileId ? findInProfile(it.id) : null;
+    const t = it.media_type || 'movie';
+    if (t === 'person' || t === 'collection') return cached(`t:${ctx}:${t}:${it.id}`, JSON.stringify([it.title, it.poster_path]), () => buildOtherCard(it));
+    const inList = S.profileId ? findInProfile(it.id, S.profileId, t) : null;
     const sig = JSON.stringify([S.profileId, inList && inList.status, isNew, it.title, it.poster_path]);
-    return cached(`t:${ctx}:${it.id}`, sig, () => buildTmdbCard(it, inList, isNew));
+    return cached(`t:${ctx}:${t}:${it.id}`, sig, () => buildTmdbCard(it, inList, isNew));
+  }
+  // Pessoa (actor/realizador) ou saga — abre a página própria
+  function buildOtherCard(it) {
+    const person = it.media_type === 'person';
+    const open = () => (person ? openPerson(it.id, it) : openCollection(it.id, it));
+    return h('article', { class: `card ${person ? 'person-card' : 'saga-card'}`, tabindex: '0', onclick: open, onkeydown: (e) => { if (e.key === 'Enter') open(); } },
+      h('div', { class: 'poster-wrap' }, posterEl(it.poster_path, it.title), h('span', { class: 'badge kind' }, person ? '👤' : '🎞️')),
+      h('div', { class: 'card-body' },
+        h('h3', { translate: 'no' }, it.title),
+        h('div', { class: 'meta' }, person ? ({ Acting: 'Atores', Directing: 'Realização', Writing: 'Argumento', Production: 'Produção' }[it.department] || it.department || 'Pessoa') : 'Saga'),
+        person && it.known_for && it.known_for.length ? h('div', { class: 'muted tiny', translate: 'no' }, it.known_for.join(' · ')) : null));
   }
   function buildTmdbCard(it, inList, isNew) {
-    const open = () => openDetails(it.id, null, it);
+    const open = () => openDetails(it.id, null, it, mtOf(it));
     const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
     return h('article', { class: 'card', tabindex: '0', onclick: open, onkeydown: (e) => { if (e.key === 'Enter') open(); } },
       h('div', { class: 'poster-wrap' }, posterEl(it.poster_path, it.title),
         it.vote_average ? h('span', { class: 'score' }, `★ ${it.vote_average}`) : null),
-      isNew ? h('span', { class: 'badge new' }, 'NOVO') : null,
+      isNew ? h('span', { class: 'badge new' }, 'NOVO') : mtOf(it) === 'tv' ? h('span', { class: 'badge kind' }, '📺 Série') : null,
       h('div', { class: 'card-body' },
         h('h3', { translate: 'no' }, it.title),
-        h('div', { class: 'meta' }, it.release_date ? fmtDay(it.release_date) : ''),
+        h('div', { class: 'meta' }, [it.role ? it.role : '', it.release_date ? (it.role ? year(it.release_date) : fmtDay(it.release_date)) : ''].filter(Boolean).join(' · ')),
         h('div', { class: 'genres' }, (it.genres || []).slice(0, 2).map((g) => h('span', { class: 'g' }, g))),
         h('div', { class: 'card-actions' }, inList
           ? h('span', { class: 'in-list' }, { visto: '✅ Já visto', a_ver: '⏸️ A meio', desisti: '🚫 Desisti' }[inList.status] || '🍿 Na lista')
@@ -1127,33 +1226,34 @@
   }
 
   /* -------------------------------- detalhes -------------------------------- */
-  async function openDetails(tmdbId, stored, item) {
+  async function openDetails(tmdbId, stored, item, mt = 'movie') {
     const body = h('div', { class: 'details' });
-    const dk = `${LANG}:${COUNTRY}:${tmdbId}`;
+    const dk = `${LANG}:${COUNTRY}:${mt}:${tmdbId}`;
     let full = S.details.get(dk) || (lsGet(K('details'), {})[dk]) || null;
     const draw = () => {
-      const base = findInProfile(tmdbId) || stored || item || {};
-      fill(body, ...detailsContent(tmdbId, { ...base, ...(full || {}), _full: !!full }, draw, () => close()));
+      const base = findInProfile(tmdbId, S.profileId, mt) || stored || item || {};
+      fill(body, ...detailsContent(tmdbId, { ...base, ...(full || {}), media_type: mt, _full: !!full }, draw, () => close()));
     };
-    const close = modal((stored || item || {}).title || 'Filme', body, { wide: true });
+    const close = modal((stored || item || {}).title || (mt === 'tv' ? 'Série' : 'Filme'), body, { wide: true });
     draw();
     if (!S.details.has(dk) && online()) {
       try {
-        full = await callFn('tmdb', { lang: LANG, region: COUNTRY, action: 'details', id: tmdbId });
+        full = await callFn('tmdb', { lang: LANG, region: COUNTRY, action: 'details', id: tmdbId, type: mt });
         S.details.set(dk, full);
         const dc = lsGet(K('details'), {}); dc[dk] = full;
         const ks = Object.keys(dc); if (ks.length > 150) for (const k of ks.slice(0, ks.length - 150)) delete dc[k];
         lsSet(K('details'), dc);
         if (body.isConnected) draw();
-        fillMissing(tmdbId, full);
+        fillMissing(tmdbId, full, mt);
       } catch (e) { if (!isNetErr(e) && body.isConnected) toast(`Detalhes: ${e.message}`, 'warn'); }
     }
   }
-  async function fillMissing(tmdbId, d) {
-    const m = D().movies.find((x) => x.profile_id === S.profileId && x.tmdb_id === tmdbId);
+  async function fillMissing(tmdbId, d, mt = 'movie') {
+    const m = D().movies.find((x) => x.profile_id === S.profileId && x.tmdb_id === tmdbId && mtOf(x) === mt);
     if (!m) return;
     const patch = {};
     if (!m.runtime && d.runtime) patch.runtime = d.runtime;
+    if (mt === 'tv' && Number.isInteger(d.seasons) && m.seasons !== d.seasons) patch.seasons = d.seasons;
     // descrição/géneros só se guardam em português (os outros idiomas são traduzidos neste dispositivo)
     if (LANG === 'pt-PT' && !m.overview && d.overview && d.overview_lang === 'pt') patch.overview = d.overview.slice(0, 5000);
     if (LANG === 'pt-PT' && (!m.genres || !m.genres.length) && d.genres && d.genres.length) patch.genres = d.genres.slice(0, 10);
@@ -1175,7 +1275,8 @@
     return h('div', { class: 'scores' }, items);
   }
   function detailsContent(tmdbId, d, redraw, close) {
-    const inList = S.profileId ? findInProfile(tmdbId) : null;
+    const tv = mtOf(d) === 'tv';
+    const inList = S.profileId ? findInProfile(tmdbId, S.profileId, mtOf(d)) : null;
     const back = imgUrl(d.backdrop_path, 'w780');
     const parts = [];
     parts.push(h('div', { class: 'd-hero' },
@@ -1185,7 +1286,10 @@
         h('div', { class: 'd-info' },
           h('h2', { translate: 'no' }, d.title),
           d.original_title && d.original_title !== d.title ? h('div', { class: 'muted small' }, d.original_title) : null,
-          h('div', { class: 'meta' }, [d.release_date ? fmtDay(d.release_date) : '', fmtRuntime(d.runtime)].filter(Boolean).join(' · ')),
+          h('div', { class: 'meta' }, (tv
+            ? ['📺 Série', year(d.release_date), d.seasons ? plural(d.seasons, 'temporada', 'temporadas') : '', d.episodes ? plural(d.episodes, 'episódio', 'episódios') : '',
+              d.runtime ? `${d.runtime} min/ep.` : '', d.ended === true ? 'Terminada' : d.ended === false ? 'Em exibição' : '']
+            : [d.release_date ? fmtDay(d.release_date) : '', fmtRuntime(d.runtime)]).filter(Boolean).join(' · ')),
           scoresRow(d),
           d.tagline ? h('p', { class: 'tagline', translate: 'no' }, `“${d.tagline}”`) : null,
           h('div', { class: 'genres' }, (d.genres || []).map((g) => h('span', { class: 'g' }, g)))))));
@@ -1198,13 +1302,16 @@
     if (!S.profileId) parts.push(h('p', { class: 'muted' }, 'Cria uma lista para guardares filmes.'));
     else if (inList) {
       const s = inList.status;
-      const label = { quero_ver: '🍿 Quero ver', visto: '✅ Visto', a_ver: `⏸️ A meio — parei aos ${fmtTime(inList.progress_s)}`,
-        desisti: inList.progress_s ? `🚫 Desisti aos ${fmtTime(inList.progress_s)}` : '🚫 Desisti' }[s] || '';
+      const label = tv
+        ? { quero_ver: '🍿 Quero ver', visto: '✅ Vista', a_ver: `📺 A ver — vou em ${epText(inList) || '…'}`,
+          desisti: inList.ep_number ? `🚫 Desisti em ${epText(inList)}` : '🚫 Desisti' }[s] || ''
+        : { quero_ver: '🍿 Quero ver', visto: '✅ Visto', a_ver: `⏸️ A meio — parei aos ${fmtTime(inList.progress_s)}`,
+          desisti: inList.progress_s ? `🚫 Desisti aos ${fmtTime(inList.progress_s)}` : '🚫 Desisti' }[s] || '';
       const p = pctOf(mv.progress_s ? mv : { ...mv, progress_s: inList.progress_s });
       parts.push(h('div', { class: 'row wrap' },
         h('span', { class: 'pill' }, `${curProfile().emoji} ${curProfile().name}: `, h('span', null, label)),
         inList.pending ? h('span', { class: 'pill warn' }, '⏳ alteração offline pendente') : null));
-      if ((s === 'a_ver' || s === 'desisti') && p !== null) {
+      if (!tv && (s === 'a_ver' || s === 'desisti') && p !== null) {
         const bar = progressBar({ ...inList, runtime: mv.runtime });
         parts.push(h('div', { class: 'prog-box' }, bar,
           h('div', { class: 'muted small' }, `${fmtTime(inList.progress_s)} de ${fmtRuntime(mv.runtime)} · ${p}%${s === 'a_ver' && p < 100 ? ` · faltam ${fmtTime(mv.runtime * 60 - inList.progress_s)}` : ''}`)));
@@ -1212,7 +1319,12 @@
       parts.push(h('div', { class: 'row wrap' },
         s === 'quero_ver' ? [
           act('✅ Marcar como visto', () => setStatus(inList, 'visto'), 'btn'),
-          act('⏸️ Parei a meio…', () => stopAt(mv, 'a_ver')),
+          act(tv ? '📺 Estou a ver…' : '⏸️ Parei a meio…', () => stopAt(mv, 'a_ver')),
+          act('🚫 Desisti…', () => stopAt(mv, 'desisti')),
+        ] : s === 'a_ver' && tv ? [
+          act('⏭️ Vi o próximo episódio', () => nextEpisode(inList, mv), 'btn'),
+          act('✏️ Mudar o episódio', () => stopAt(mv, 'a_ver')),
+          act('✅ Acabei a série', () => setStatus(inList, 'visto')),
           act('🚫 Desisti…', () => stopAt(mv, 'desisti')),
         ] : s === 'a_ver' ? [
           act('✅ Acabei de ver', () => setStatus(inList, 'visto'), 'btn'),
@@ -1220,7 +1332,7 @@
           act('🚫 Desisti…', () => stopAt(mv, 'desisti')),
           act('↩️ Voltar a Quero ver', () => setStatus(inList, 'quero_ver')),
         ] : s === 'desisti' ? [
-          act('⏱️ Mudar o tempo', () => stopAt(mv, 'desisti')),
+          act(tv ? '✏️ Mudar o episódio' : '⏱️ Mudar o tempo', () => stopAt(mv, 'desisti')),
           act('⏸️ Afinal vou continuar', () => stopAt(mv, 'a_ver')),
           act('↩️ Voltar a Quero ver', () => setStatus(inList, 'quero_ver')),
         ] : [
@@ -1235,7 +1347,7 @@
       parts.push(h('div', { class: 'row wrap' },
         h('button', { class: 'btn', onclick: async () => { await addMovie(d.id ? d : { ...d, id: tmdbId }, 'quero_ver'); redraw(); } }, `＋ Quero ver em ${curProfile().name}`),
         h('button', { class: 'btn ghost', onclick: async () => { await addMovie(d.id ? d : { ...d, id: tmdbId }, 'visto'); redraw(); } }, '✓ Já vi'),
-        act('⏸️ Estou a meio…', () => stopAt({ ...d, id: d.id || tmdbId }, 'a_ver', true)),
+        act(tv ? '📺 Estou a ver…' : '⏸️ Estou a meio…', () => stopAt({ ...d, id: d.id || tmdbId }, 'a_ver', true)),
         act('🚫 Vi e desisti…', () => stopAt({ ...d, id: d.id || tmdbId }, 'desisti', true))));
     }
 
@@ -1254,9 +1366,62 @@
     }
     const links = [];
     if (d.trailer && /^[A-Za-z0-9_-]{6,20}$/.test(d.trailer)) links.push(h('button', { class: 'btn', onclick: () => openTrailer(d.trailer, d.title) }, '▶️ Ver trailer'));
-    links.push(h('a', { class: 'btn ghost', href: `https://www.themoviedb.org/movie/${Number(tmdbId)}`, target: '_blank', rel: 'noopener noreferrer' }, 'TMDB ↗'));
+    links.push(h('a', { class: 'btn ghost', href: `https://www.themoviedb.org/${tv ? 'tv' : 'movie'}/${Number(tmdbId)}`, target: '_blank', rel: 'noopener noreferrer' }, 'TMDB ↗'));
     parts.push(h('div', { class: 'row wrap' }, links));
     return parts;
+  }
+  // Série: +1 episódio (passa para a temporada seguinte quando acaba a atual)
+  function nextEpisode(m, d) {
+    let s = m.ep_season || 1, e = (m.ep_number || 0) + 1;
+    const list = (d.season_list || []).filter((x) => x.n > 0);
+    const cur = list.find((x) => x.n === s);
+    if (cur && e > cur.eps) {
+      const nxt = list.find((x) => x.n > s);
+      if (!nxt) return setStatus(m, 'visto').then((ok) => { if (ok) toast(L('🎉 Acabaste a série!', '🎉 You finished the series!')); return ok; });
+      s = nxt.n; e = 1;
+    }
+    return setStatus(m, 'a_ver', { s, e }).then((ok) => { if (ok) toast(`📺 ${epText({ ep_season: s, ep_number: e })}`); return ok; });
+  }
+  // Página de uma pessoa: foto, biografia e filmes/séries
+  async function openPerson(id, it = {}) {
+    const body = h('div', { class: 'details' }, h('div', { class: 'grid' }, ...skeletonCards(6)));
+    modal(it.title || L('Pessoa', 'Person'), body, { wide: true });
+    if (!online()) { fill(body, h('p', { class: 'muted' }, '📴 Precisas de internet.')); return; }
+    try {
+      const p = await callFn('tmdb', { lang: LANG, region: COUNTRY, action: 'person', id });
+      const bits = [p.birthday ? fmtDay(p.birthday) : '', p.place || '', p.deathday ? `† ${fmtDay(p.deathday)}` : ''].filter(Boolean).join(' · ');
+      const movies = (p.credits || []).filter((c) => c.media_type === 'movie'), shows = (p.credits || []).filter((c) => c.media_type === 'tv');
+      fill(body,
+        h('div', { class: 'd-top person-top' }, posterEl(p.poster_path, p.title, true),
+          h('div', { class: 'd-info' }, h('h2', { translate: 'no' }, p.title), bits ? h('div', { class: 'muted small' }, bits) : null,
+            p.biography ? h('p', { class: 'overview clamp', translate: 'no' }, p.biography) : h('p', { class: 'muted' }, 'Sem biografia.'))),
+        movies.length ? rail(`🎬 ${L('Filmes', 'Movies')}`, movies.map((c) => tmdbCard(c, { ctx: `p${id}` }))) : null,
+        shows.length ? rail(`📺 ${L('Séries', 'Series')}`, shows.map((c) => tmdbCard(c, { ctx: `p${id}` }))) : null,
+        h('div', { class: 'row wrap' }, h('a', { class: 'btn ghost', href: `https://www.themoviedb.org/person/${Number(id)}`, target: '_blank', rel: 'noopener noreferrer' }, 'TMDB ↗')));
+    } catch (e) { fill(body, h('p', { class: 'muted' }, isNetErr(e) ? '📴 Sem internet.' : e.message)); }
+  }
+  // Página de uma saga: todos os filmes por ordem, com botão para juntar à lista os que faltam
+  async function openCollection(id, it = {}) {
+    const body = h('div', { class: 'details' }, h('div', { class: 'grid' }, ...skeletonCards(6)));
+    modal(it.title || 'Saga', body, { wide: true });
+    if (!online()) { fill(body, h('p', { class: 'muted' }, '📴 Precisas de internet.')); return; }
+    try {
+      const c = await callFn('tmdb', { lang: LANG, region: COUNTRY, action: 'collection', id });
+      const parts = c.parts || [];
+      const draw = () => {
+        const missing = S.profileId ? parts.filter((m) => !findInProfile(m.id, S.profileId, 'movie')) : [];
+        fill(body,
+          h('div', { class: 'd-top' }, posterEl(c.poster_path, c.title, true),
+            h('div', { class: 'd-info' }, h('h2', { translate: 'no' }, c.title), h('div', { class: 'muted small' }, plural(parts.length, 'filme', 'filmes')),
+              c.overview ? h('p', { class: 'overview', translate: 'no' }, c.overview) : null,
+              S.profileId && missing.length ? h('button', { class: 'btn', onclick: async () => {
+                for (const m of missing) await addMovie(m, 'quero_ver');
+                toast(`🍿 ${plural(missing.length, 'filme', 'filmes')} → ${curProfile().name}`); draw();
+              } }, `＋ ${L('Juntar a saga toda', 'Add the whole saga')} (${missing.length})`) : null)),
+          h('div', { class: 'grid' }, parts.map((m, i) => { const el = tmdbCard(m, { ctx: `c${id}` }); el.dataset.n = String(i + 1); return el; })));
+      };
+      draw();
+    } catch (e) { fill(body, h('p', { class: 'muted' }, isNetErr(e) ? '📴 Sem internet.' : e.message)); }
   }
   // Trailer dentro da app (YouTube em modo de privacidade reforçada)
   function openTrailer(key, title) {
@@ -1309,7 +1474,7 @@
         h('div', { class: 'genres center' }, (m.genres || []).map((g) => h('span', { class: 'g' }, g))),
         h('div', { class: 'row center' },
           h('button', { class: 'btn ghost', onclick: spin }, '🎲 Outro'),
-          h('button', { class: 'btn', onclick: () => { close(); openDetails(m.tmdb_id, m); } }, 'Ver detalhes')));
+          h('button', { class: 'btn', onclick: () => { close(); openDetails(m.tmdb_id, m, null, mtOf(m)); } }, 'Ver detalhes')));
     };
     const close = modal('🎲 Hoje vamos ver…', body);
     spin();
@@ -1382,7 +1547,8 @@
   }
   function listView() {
     const st = () => S.listStatus || 'quero_ver';
-    const text = h('input', { type: 'search', placeholder: '🔎 Procurar na lista…', 'aria-label': 'Procurar na lista', oninput: () => v.update() });
+    let typing;
+    const text = h('input', { type: 'search', placeholder: '🔎 Procurar na lista…', 'aria-label': 'Procurar na lista', oninput: () => { clearTimeout(typing); typing = setTimeout(() => v.update(), 140); } });
     const genre = h('select', { 'aria-label': 'Género', onchange: () => v.update() });
     const sort = h('select', { 'aria-label': 'Ordenar', onchange: () => v.update() },
       [['added', '🕒 Mais recentes'], ['title', '🔤 Título A-Z'], ['year', '📅 Ano'], ['score', '⭐ Nota TMDB'], ['mine', '💛 A minha nota']].map(([val, l]) => h('option', { value: val }, l)));
@@ -1392,11 +1558,12 @@
     } }, '⚙️ Filtros');
     const random = h('button', { class: 'btn', onclick: () => randomPick(filtered()) }, '🎲 Escolher');
     const seg = h('div', { class: 'seg', role: 'tablist' });
+    const typeTags = h('div', { class: 'type-tags', role: 'group', 'aria-label': 'Tipo' });
     const count = h('div', { class: 'muted small count' });
     const grid = h('div', { class: 'grid' });
     const toolbar = h('div', { class: 'toolbar' }, text, filtersBtn, random);
     const hero = h('div', { class: 'hero' });
-    const root = h('section', { class: 'view' }, hero, seg, toolbar, panel, count, grid);
+    const root = h('section', { class: 'view' }, hero, seg, typeTags, toolbar, panel, count, grid);
     let heroKey = '';
     const setStatusView = (x) => { if (S.listStatus !== x) { S.listStatus = x; v.update(); } };
     function drawHero(all) {
@@ -1404,7 +1571,7 @@
       const toSee = all.filter((m) => toSeeGroup(m.status)).length;
       const seenL = all.filter((m) => m.status === 'visto');
       const nHalf = all.filter((m) => m.status === 'a_ver').length;
-      const mins = seenL.reduce((n, m) => n + (m.runtime || 0), 0)
+      const mins = seenL.filter((m) => mtOf(m) === 'movie').reduce((n, m) => n + (m.runtime || 0), 0)
         + all.filter((m) => m.status === 'a_ver' || m.status === 'desisti').reduce((n, m) => n + Math.round((m.progress_s || 0) / 60), 0);
       const withBack = all.filter((m) => m.backdrop_path);
       const key = JSON.stringify([p.id, p.name, p.emoji, toSee, nHalf, seenL.length, mins, withBack.length, isShared(p.id), profileMemberIds(p.id).length]);
@@ -1430,7 +1597,8 @@
       const t = text.value.trim().toLowerCase();
       const g = genre.value;
       const status = st();
-      const list = viewMovies(S.profileId).filter((m) => tabOf(m.status) === status
+      const lt = S.listType || 'all';
+      const list = viewMovies(S.profileId).filter((m) => tabOf(m.status) === status && (lt === 'all' || mtOf(m) === lt)
         && (!t || `${m.title} ${m.original_title || ''}`.toLowerCase().includes(t))
         && (!g || (m.genres || []).includes(g)));
       const myStars = (m) => (ratingsFor(m).find((r) => r.user_id === S.uid) || {}).stars || 0;
@@ -1460,7 +1628,14 @@
           h('button', { class: status === 'quero_ver' ? 'on' : '', role: 'tab', 'aria-selected': String(status === 'quero_ver'), onclick: () => setStatusView('quero_ver') }, '🍿 Quero ver', h('span', { class: 'seg-n' }, nTo)),
           h('button', { class: status === 'visto' ? 'on' : '', role: 'tab', 'aria-selected': String(status === 'visto'), onclick: () => setStatusView('visto') }, '✅ Vistos', h('span', { class: 'seg-n' }, nSeen)));
         random.hidden = status !== 'quero_ver';
-        const all = everything.filter((m) => tabOf(m.status) === status);
+        // etiquetas de tipo (com quantos há de cada)
+        const inTab = everything.filter((m) => tabOf(m.status) === status);
+        const nMov = inTab.filter((m) => mtOf(m) === 'movie').length, nTv = inTab.length - nMov;
+        if (!['all', 'movie', 'tv'].includes(S.listType)) S.listType = 'all';
+        const tag = (id, label, n) => h('button', { class: `gchip ${S.listType === id ? 'on' : ''}`, 'aria-pressed': String(S.listType === id),
+          onclick: () => { S.listType = id; v.update(); } }, label, h('span', { class: 'seg-n' }, n));
+        fill(typeTags, tag('all', '✨ Tudo', inTab.length), tag('movie', '🎬 Filmes', nMov), tag('tv', '📺 Séries', nTv));
+        const all = everything.filter((m) => tabOf(m.status) === status && ((S.listType || 'all') === 'all' || mtOf(m) === S.listType));
         const gs = [...new Set(all.flatMap((m) => m.genres || []))].sort((a, b) => a.localeCompare(b, 'pt'));
         const sel = genre.value;
         fill(genre, h('option', { value: '' }, '🎭 Todos os géneros'), ...gs.map((g) => h('option', { value: g }, g)));
@@ -1468,7 +1643,8 @@
         const active = !!(genre.value || sort.value !== 'added');
         filtersBtn.textContent = active ? '⚙️ Filtros •' : '⚙️ Filtros';
         const list = filtered();
-        count.textContent = list.length ? plural(list.length, 'filme', 'filmes') : '';
+        const lt = S.listType || 'all';
+        count.textContent = list.length ? (lt === 'tv' ? plural(list.length, 'série', 'séries') : lt === 'movie' ? plural(list.length, 'filme', 'filmes') : plural(list.length, 'título', 'títulos')) : '';
         fillGrid(grid, (list.length ? list.map(movieCard) : [h('div', { class: 'empty' },
           all.length ? [h('div', { class: 'empty-ico' }, '🔎'), h('p', null, 'Nenhum filme com estes filtros.')]
             : status === 'quero_ver'
@@ -1479,49 +1655,106 @@
     };
     return v;
   }
+  // Listas extra do Explorar (séries e pessoas), guardadas no dispositivo por idioma/país
+  async function loadExtra(kind, force) {
+    const key = K('extra');
+    const all = lsGet(key, {});
+    const c = all[kind];
+    if (!force && c && c.lang === LANG && c.region === COUNTRY && Date.now() - c.at < 6 * 3600e3) return c;
+    if (!online()) return c || null;
+    const jobs = kind === 'tv'
+      ? { on_the_air: { type: 'tv', kind: 'on_the_air' }, popular: { type: 'tv', kind: 'popular' }, top_rated: { type: 'tv', kind: 'top_rated' } }
+      : { people: { kind: 'people' } };
+    const out = { lang: LANG, region: COUNTRY, at: Date.now() };
+    await Promise.all(Object.entries(jobs).map(async ([k, p]) => {
+      try { out[k] = (await callFn('tmdb', { lang: LANG, region: COUNTRY, action: 'list', ...p })).results || []; } catch { out[k] = (c && c[k]) || []; }
+    }));
+    all[kind] = out; lsSet(key, all);
+    return out;
+  }
   function exploreView() {
-    let timer, items = [], genresList = lsGet(`filmes.genres.${LANG}`, null), runId = 0, mode = 'browse';
-    const input = h('input', { type: 'search', class: 'big-search', placeholder: '🔍 Procura um filme…', 'aria-label': 'Procurar filme',
+    const KINDS = [['multi', '✨ Tudo'], ['movie', '🎬 Filmes'], ['tv', '📺 Séries'], ['person', '👤 Pessoas'], ['collection', '🎞️ Sagas']];
+    const HINT = { multi: '🔍 Procura um filme, série ou pessoa…', movie: '🔍 Procura um filme…', tv: '🔍 Procura uma série…', person: '🔍 Procura uma pessoa (ex.: Tom Hanks)…', collection: '🔍 Procura uma saga (ex.: Harry Potter)…' };
+    let timer, items = [], runId = 0, mode = 'browse';
+    let kind = ['multi', 'movie', 'tv', 'person', 'collection'].includes(S.exploreKind) ? S.exploreKind : 'multi';
+    const genreCache = {};
+    const gKind = () => (kind === 'tv' ? 'tv' : 'movie');                  // em «Tudo», os géneros são os dos filmes
+    const genresOf = (k) => genreCache[k] || (genreCache[k] = lsGet(`filmes.genres2.${LANG}.${k}`, null));
+    const input = h('input', { type: 'search', class: 'big-search', placeholder: HINT[kind], 'aria-label': 'Procurar',
       oninput: () => { clearTimeout(timer); timer = setTimeout(run, 450); },
-      onkeydown: (e) => { if (e.key === 'Enter') { clearTimeout(timer); run(); } } });
+      onkeydown: (ev) => { if (ev.key === 'Enter') { clearTimeout(timer); run(); } } });
     const genre = h('select', { 'aria-label': 'Género', hidden: true, onchange: () => run() });   // o género escolhe-se pelos botões
     const sort = h('select', { 'aria-label': 'Ordenar', onchange: () => run() },
       [['popular', '🔥 Populares'], ['rating', '⭐ Mais bem avaliados'], ['recent', '🆕 Mais recentes']].map(([v2, l]) => h('option', { value: v2 }, l)));
+    const kinds = h('div', { class: 'type-tags kinds', role: 'tablist', 'aria-label': 'Tipo' });
     const chips = h('div', { class: 'genre-chips' });
     const msg = h('p', { class: 'muted small' });
     const results = h('div', { class: 'grid' });
     const browse = h('div', { class: 'browse' });
     const clear = h('button', { class: 'link small', hidden: true, onclick: () => { input.value = ''; genre.value = ''; run(); } }, '✕ Limpar');
+    const drawKinds = () => fill(kinds, KINDS.map(([k, label]) => h('button', { class: `gchip ${kind === k ? 'on' : ''}`, role: 'tab', 'aria-selected': String(kind === k),
+      onclick: () => { if (kind === k) return; kind = k; S.exploreKind = k; genre.value = ''; input.placeholder = HINT[k]; loadGenres(); run(); } }, label)));
     const drawGenres = () => {
-      const list = genresList || [];
+      const show = kind === 'multi' || kind === 'movie' || kind === 'tv';
+      chips.hidden = !show;
+      const list = (show && genresOf(gKind())) || [];
       const sel = genre.value;
       fill(genre, h('option', { value: '' }, '🎭 Todos os géneros'), list.map((g) => h('option', { value: String(g.id) }, g.name)));
-      genre.value = sel;
+      genre.value = list.some((g) => String(g.id) === sel) ? sel : '';
       fill(chips, list.map((g) => h('button', { class: `gchip ${genre.value === String(g.id) ? 'on' : ''}`,
-        onclick: () => { genre.value = genre.value === String(g.id) ? '' : String(g.id); run(); } }, g.name)));
+        onclick: () => {
+          genre.value = genre.value === String(g.id) ? '' : String(g.id);
+          if (kind === 'multi' && genre.value) { kind = 'movie'; S.exploreKind = kind; drawKinds(); }   // género escolhido em «Tudo» → filmes
+          run();
+        } }, g.name)));
     };
     async function loadGenres() {
-      if (genresList || !online()) { drawGenres(); return; }
-      try { genresList = (await callFn('tmdb', { lang: LANG, region: COUNTRY, action: 'genres' })).genres || []; lsSet(`filmes.genres.${LANG}`, genresList); } catch { genresList = null; }
+      const k = gKind();
+      if (genresOf(k) || !online()) { drawGenres(); return; }
+      try {
+        genreCache[k] = (await callFn('tmdb', { lang: LANG, region: COUNTRY, action: 'genres', type: k })).genres || [];
+        lsSet(`filmes.genres2.${LANG}.${k}`, genreCache[k]);
+      } catch { /* sem géneros por agora */ }
       drawGenres();
     }
+    const offline = () => h('div', { class: 'empty' }, '📴 Sem internet — as novidades aparecem quando estiveres online.');
     function drawBrowse() {
       const seen = new Set(lsGet(K('seen'), []));
       const n = S.news;
-      fill(browse,
+      const movieRails = () => [
         n.now_playing.length ? rail(`🎟️ ${L('Nos cinemas', 'In cinemas')} ${countryIn()}`, n.now_playing.map((it) => tmdbCard(it, { isNew: !seen.has(it.id), ctx: 'np' })))
-          : online() ? rail(`🎟️ ${L('Nos cinemas', 'In cinemas')} ${countryIn()}`, skeletonCards(6)) : h('div', { class: 'empty' }, '📴 Sem internet — as novidades aparecem quando estiveres online.'),
+          : online() ? rail(`🎟️ ${L('Nos cinemas', 'In cinemas')} ${countryIn()}`, skeletonCards(6)) : offline(),
         n.upcoming.length ? rail('📅 Estreias brevemente', n.upcoming.map((it) => tmdbCard(it, { isNew: !seen.has(it.id), ctx: 'up' }))) : null,
-        (n.popular || []).length ? rail('🔥 Populares agora', n.popular.map((it) => tmdbCard(it, { ctx: 'pop' }))) : null,
-        h('div', { class: 'row' }, h('button', { class: 'btn ghost small', onclick: () => loadNews(true), disabled: !online() }, '🔄 Atualizar'),
-          h('span', { class: 'muted tiny' }, n.at ? `Atualizado ${fmtDate(n.at)}` : '')));
+        (n.popular || []).length ? rail('🔥 Populares agora', n.popular.map((it) => tmdbCard(it, { ctx: 'pop' }))) : null];
+      const tvX = lsGet(K('extra'), {}).tv, ppl = lsGet(K('extra'), {}).person;
+      const okX = (x) => x && x.lang === LANG && x.region === COUNTRY;
+      const tvRail = (k, title) => (okX(tvX) && (tvX[k] || []).length ? rail(title, tvX[k].map((it) => tmdbCard(it, { ctx: `tv-${k}` })))
+        : online() ? rail(title, skeletonCards(6)) : null);
+      let parts;
+      if (kind === 'movie') parts = movieRails();
+      else if (kind === 'tv') parts = [tvRail('on_the_air', '📺 Séries no ar esta semana'), tvRail('popular', '🔥 Séries populares'), tvRail('top_rated', '⭐ Séries mais bem avaliadas')];
+      else if (kind === 'person') parts = [okX(ppl) && (ppl.people || []).length ? rail('👤 Pessoas populares', ppl.people.map((it) => tmdbCard(it, { ctx: 'ppl' })))
+        : online() ? rail('👤 Pessoas populares', skeletonCards(6)) : offline()];
+      else if (kind === 'collection') {
+        parts = [h('div', { class: 'empty saga-hint' }, h('div', { class: 'empty-ico' }, '🎞️'),
+          h('p', null, 'Uma saga junta todos os filmes de uma série de filmes, por ordem. Experimenta:'),
+          h('div', { class: 'row center wrap' }, ['Harry Potter', 'Star Wars', 'The Lord of the Rings', 'Toy Story', 'Mission: Impossible', 'Jurassic Park'].map((q2) =>
+            h('button', { class: 'gchip', translate: 'no', onclick: () => { input.value = q2; run(); } }, q2))))];
+      } else parts = [...movieRails().slice(0, 2), tvRail('popular', '📺 Séries populares'), (n.popular || []).length ? rail('🔥 Filmes populares', n.popular.map((it) => tmdbCard(it, { ctx: 'pop' }))) : null];
+      fill(browse, ...parts,
+        kind === 'collection' ? null : h('div', { class: 'row' }, h('button', { class: 'btn ghost small', disabled: !online(),
+          onclick: () => { if (kind === 'tv' || kind === 'multi') loadExtra('tv', true).then(() => mode === 'browse' && drawBrowse()); if (kind === 'person') loadExtra('person', true).then(() => mode === 'browse' && drawBrowse()); if (kind !== 'tv' && kind !== 'person') loadNews(true); } }, '🔄 Atualizar'),
+        h('span', { class: 'muted tiny' }, n.at ? `Atualizado ${fmtDate(n.at)}` : '')));
       if (S.tab === 'explorar') markNewsSeenSoon();
+      // carrega o que faltar (séries/pessoas) e volta a desenhar
+      const need = (kind === 'tv' || kind === 'multi') && !okX(tvX) ? 'tv' : kind === 'person' && !okX(ppl) ? 'person' : null;
+      if (need && online() && !S.extraLoading) { S.extraLoading = true; loadExtra(need).finally(() => { S.extraLoading = false; if (mode === 'browse' && root.isConnected) drawBrowse(); }); }
     }
     async function run() {
       drawGenres();
       const qv = input.value.trim();
       const gId = genre.value;
-      const gName = gId && genresList ? (genresList.find((g) => String(g.id) === gId) || {}).name : '';
+      const gName = gId && genresOf(gKind()) ? (genresOf(gKind()).find((g) => String(g.id) === gId) || {}).name : '';
       mode = qv.length >= 2 || gId ? 'results' : 'browse';
       clear.hidden = mode === 'browse';
       sort.hidden = !(gId && qv.length < 2);
@@ -1534,10 +1767,10 @@
       try {
         let r;
         if (qv.length >= 2) {
-          r = await callFn('tmdb', { lang: LANG, region: COUNTRY, action: 'search', query: qv });
+          r = await callFn('tmdb', { lang: LANG, region: COUNTRY, action: 'search', query: qv, type: kind });
           if (gName) r.results = (r.results || []).filter((m) => (m.genres || []).includes(gName));
         } else {
-          r = await callFn('tmdb', { lang: LANG, region: COUNTRY, action: 'discover', genre: Number(gId), sort: sort.value });
+          r = await callFn('tmdb', { lang: LANG, region: COUNTRY, action: 'discover', genre: Number(gId), sort: sort.value, type: gKind() });
         }
         if (my !== runId) return;
         items = r.results || [];
@@ -1545,10 +1778,10 @@
         msg.textContent = items.length ? (qv.length >= 2 ? `${plural(items.length, 'resultado', 'resultados')}${gName ? ` em ${gName}` : ''}` : `🎭 ${gName} · ${sort.options[sort.selectedIndex].text}`)
           : (gName ? `Nada encontrado em «${gName}». Tenta outro género ou tira o filtro.` : 'Não encontrei nada nem nenhum título parecido. Confirma o nome.');
         v.update();
-      } catch (e) { if (my === runId) msg.textContent = isNetErr(e) ? '📴 Sem internet.' : e.message; }
+      } catch (err) { if (my === runId) msg.textContent = isNetErr(err) ? '📴 Sem internet.' : err.message; }
     }
     const root = h('section', { class: 'view' },
-      h('div', { class: 'search-head' }, input),
+      h('div', { class: 'search-head' }, input, kinds),
       chips, h('div', { class: 'toolbar' }, genre, sort, clear, msg), results, browse, tmdbCredit());
     const v = {
       root,
@@ -1558,6 +1791,7 @@
       },
     };
     results.hidden = true;
+    drawKinds();
     setTimeout(() => { loadGenres().then(() => { drawGenres(); if (mode === 'browse') drawBrowse(); }); }, 30);
     return v;
   }

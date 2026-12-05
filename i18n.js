@@ -6,7 +6,7 @@
 window.FILMES_I18N = {
   en: {
     words: {
-      'filme': 'movie', 'filmes': 'movies', 'alteração': 'change', 'alterações': 'changes',
+      'filme': 'movie', 'filmes': 'movies', 'série': 'series', 'séries': 'series', 'título': 'title', 'títulos': 'titles', 'alteração': 'change', 'alterações': 'changes',
       'convite': 'invite', 'convites': 'invites', 'dispositivo': 'device', 'dispositivos': 'devices',
       'resultado': 'result', 'resultados': 'results', 'filme novo': 'new movie', 'filmes novos': 'new movies',
       'visto': 'watched', 'vistos': 'watched', 'bloqueio ativo': 'active block', 'bloqueios ativos': 'active blocks',
@@ -18,7 +18,7 @@ window.FILMES_I18N = {
       'alteração aprovada por todos e aplicada': 'change approved by everyone and applied',
       'alterações aprovadas por todos e aplicadas': 'changes approved by everyone and applied',
       'alteração feita offline foi enviada': 'change made offline was sent', 'alterações feitas offline foram enviadas': 'changes made offline were sent',
-      'lista': 'list', 'listas': 'lists', 'estrelas': 'stars',
+      'lista': 'list', 'listas': 'lists', 'estrelas': 'stars', 'temporada': 'season', 'temporadas': 'seasons', 'episódio': 'episode', 'episódios': 'episodes',
     },
     exact: {
       // geral
@@ -217,6 +217,19 @@ window.FILMES_I18N = {
       'Nota média no TMDB': 'Average rating on TMDB', 'Tomatometer (críticos) — Rotten Tomatoes': 'Tomatometer (critics) — Rotten Tomatoes',
       'Popcornmeter (público) — Rotten Tomatoes': 'Popcornmeter (audience) — Rotten Tomatoes', 'Notas Tomatometer e Popcornmeter:': 'Tomatometer and Popcornmeter scores:',
       ', através do': ', via',
+      // filmes, séries, pessoas e sagas
+      '✨ Tudo': '✨ All', '🎬 Filmes': '🎬 Movies', '📺 Séries': '📺 Series', '👤 Pessoas': '👤 People', '🎞️ Sagas': '🎞️ Sagas', 'Tipo': 'Type',
+      '🔍 Procura um filme, série ou pessoa…': '🔍 Search for a movie, series or person…', '🔍 Procura uma série…': '🔍 Search for a series…',
+      '🔍 Procura uma pessoa (ex.: Tom Hanks)…': '🔍 Search for a person (e.g. Tom Hanks)…', '🔍 Procura uma saga (ex.: Harry Potter)…': '🔍 Search for a saga (e.g. Harry Potter)…',
+      'Procurar': 'Search', '📺 Séries no ar esta semana': '📺 Series on air this week', '🔥 Séries populares': '🔥 Popular series',
+      '⭐ Séries mais bem avaliadas': '⭐ Top rated series', '📺 Séries populares': '📺 Popular series', '🔥 Filmes populares': '🔥 Popular movies',
+      '👤 Pessoas populares': '👤 Popular people', 'Uma saga junta todos os filmes de uma série de filmes, por ordem. Experimenta:': 'A saga brings together every movie in a film series, in order. Try:',
+      '📺 Série': '📺 Series', 'Série': 'Series', 'Filme': 'Movie', 'Saga': 'Saga', 'Pessoa': 'Person', 'Atores': 'Acting', 'Realização': 'Directing', 'Argumento': 'Writing', 'Produção': 'Production',
+      'Terminada': 'Ended', 'Em exibição': 'Airing', '✅ Vista': '✅ Watched', '📺 Estou a ver…': "📺 I'm watching…", '⏭️ Vi o próximo episódio': '⏭️ Watched the next episode',
+      '✏️ Mudar o episódio': '✏️ Change episode', '✅ Acabei a série': '✅ Finished the series', '📺 Onde vais na série?': '📺 Where are you in the series?',
+      '🚫 Desisti desta série': '🚫 I gave up on this series', 'Até que episódio aguentaste? (opcional)': 'Which episode did you get to? (optional)',
+      'Sem episódio': 'No episode', 'Esse episódio não parece certo.': "That episode doesn't look right.", 'Temporada': 'Season', 'Episódio': 'Episode',
+      'Sem biografia.': 'No biography.', 'Essa série já está nesta lista.': 'That series is already in this list.',
       // tutorial
       '🎬 Bem-vindo à Filmes!': '🎬 Welcome to Filmes!',
       'Um passeio rápido pelo essencial — menos de um minuto. Podes saltar quando quiseres.': 'A quick tour of the essentials — less than a minute. You can skip it any time.',
@@ -343,6 +356,12 @@ window.FILMES_I18N = {
       ['Utilizador ou password errados. Atenção: mais ${n} tentativas erradas bloqueiam a conta.', 'Wrong username or password. Careful: {1} more wrong attempts lock the account.'],
       ['Código errado. Restam ${n} tentativa(s).', 'Wrong code. {1} attempt(s) left.'],
       ['O Supabase recusou a entrada: ${m}', 'Supabase refused the sign-in: {1}'],
+      // séries
+      ['Em que episódio de «${t}» paraste?', 'Which episode of "{1}" did you stop at?'],
+      ['📺 Guardado: vais em ${t}', '📺 Saved: you\'re on {1}'], ['📺 A ver — vou em ${t}', '📺 Watching — on {1}'], ['🚫 Desisti em ${t}', '🚫 Gave up on {1}'],
+      ['${n} min/ep.', '{1} min/ep.'], ['${n} T', '{1} S'],
+      ['➕ Adicionar «${t}» — ⏸️ parei em ${a}', '➕ Add "{1}" — ⏸️ stopped on {2}'], ['⏸️ «${t}»: parei em ${a}', '⏸️ "{1}": stopped on {2}'],
+      ['🚫 Desistir de «${t}» em ${a}', '🚫 Give up on "{1}" on {2}'],
       // a meio / desisti
       ['Até onde viste «${t}»?', 'How far did you watch "{1}"?'],
       ['Já passou o fim do filme (${r}).', 'That\'s past the end of the movie ({1}).'],

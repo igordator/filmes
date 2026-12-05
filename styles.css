@@ -201,8 +201,6 @@ main { padding: 8px 18px 50px; max-width: 1340px; margin: 0 auto; }
 .empty { text-align: center; color: var(--muted); padding: 46px 18px; border: 1.5px dashed var(--line2); border-radius: var(--radius); grid-column: 1 / -1; display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .empty h3 { color: var(--text); margin: 4px 0 0; }
 .empty-ico { font-size: 3rem; }
-.news-sec { margin-bottom: 30px; }
-.news-sec h2 { display: flex; align-items: center; gap: 8px; }
 .credit { color: var(--muted); font-size: .74rem; margin-top: 26px; }
 
 /* ---------- cabeçalho da lista ---------- */
@@ -344,8 +342,6 @@ main { padding: 8px 18px 50px; max-width: 1340px; margin: 0 auto; }
 .swatch { width: 36px; height: 36px; border-radius: 50%; border: 3px solid transparent; cursor: pointer; transition: transform .12s var(--ease); }
 .swatch:hover { transform: scale(1.1); }
 .swatch.on { border-color: #fff; box-shadow: 0 0 0 2px #0f0f18, 0 0 16px rgba(255, 255, 255, .35); }
-.switch-row { display: flex; align-items: center; gap: 10px; background: rgba(255, 255, 255, .04); border: 1px solid var(--line2); border-radius: 14px; padding: 13px; cursor: pointer; }
-.switch-row input { width: 20px; height: 20px; accent-color: var(--accent); flex: none; }
 
 /* ---------- avisos ---------- */
 #toasts { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(100px + env(safe-area-inset-bottom)); z-index: 100; display: flex; flex-direction: column; gap: 8px; align-items: center; width: min(460px, calc(100% - 24px)); pointer-events: none; }
@@ -791,3 +787,18 @@ html[data-festa] .festa-chip::after { content: ''; position: absolute; inset: -3
     filter: drop-shadow(0 -2px 6px rgba(200, 225, 255, .25));
   }
 }
+
+/* ---------- etiquetas de tipo (Tudo / Filmes / Séries / Pessoas / Sagas) ---------- */
+.type-tags { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 12px; }
+.search-head .type-tags { margin: 10px 0 0; }
+.type-tags .gchip { display: inline-flex; align-items: center; gap: 6px; font-weight: 650; }
+.type-tags .gchip .seg-n { background: rgba(255, 255, 255, .12); }
+.badge.kind { background: rgba(10, 132, 255, .9); color: #fff; }
+.person-card .poster-wrap, .person-top .poster { border-radius: 50% / 34%; }
+.person-card .badge.kind, .saga-card .badge.kind { background: rgba(0, 0, 0, .55); }
+.saga-card .poster-wrap::after { content: ''; position: absolute; inset: 6px -6px -6px 6px; z-index: -1; border-radius: inherit; background: rgba(255, 255, 255, .08); }
+.details .grid .card[data-n]::before { content: attr(data-n); position: absolute; top: 8px; left: 8px; z-index: 3; width: 24px; height: 24px; border-radius: 50%;
+  display: grid; place-items: center; font-size: .75rem; font-weight: 800; background: rgba(0, 0, 0, .7); color: #fff; }
+.overview.clamp { display: -webkit-box; -webkit-line-clamp: 7; -webkit-box-orient: vertical; overflow: hidden; }
+.t-sel { font-size: 1rem; padding: 10px 8px; min-width: 140px; }
+.saga-hint .row { margin-top: 10px; }
