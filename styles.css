@@ -794,7 +794,6 @@ html[data-festa] .festa-chip::after { content: ''; position: absolute; inset: -3
 /* ---------- montes de neve (gerados por festas.js) ---------- */
 .snowcap { position: absolute; pointer-events: none; z-index: 2; overflow: visible; }
 .snowcap .sp { animation: capglint 2.6s ease-in-out infinite alternate; }
-[data-capw]:hover > .snowcap .sp { animation-duration: .7s; }              /* o rato por cima: a purpurina cintila mais */
 .snowcap .glit { transition: opacity 1.2s ease; }
 .snowcap .cstar { transform-box: fill-box; transform-origin: center; animation: capstar 5s ease-in-out infinite; opacity: 0; }
 .snowcap .drip { transform-box: fill-box; transform-origin: center top; animation: capdrip 10s ease-in infinite; opacity: 0; }

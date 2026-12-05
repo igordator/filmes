@@ -434,6 +434,8 @@
   }
 
   // ---------- neve: onde pode pousar (topo dos cartões e botões, monte de neve, barra de baixo)
+  // altura atual da neve em cima de um elemento (menor depois de a abanarem; os flocos pousam em cima dela)
+  const capTop = (el) => { const st = capState.get(el); const t = Number(el.dataset.capt) || 2; return st ? Math.max(2, t * st.k) : t; };
   const LEDGE_SEL = '.welcome, .set-card, .notice, .hero, .seg, .btn:not(.ghost), #tabs';
   function findLedges() {
     const out = [];
@@ -445,7 +447,7 @@
       if (r.width < 40 || r.bottom < 0 || r.top > H || r.top < 60) continue;
       const fixed = el.id === 'tabs';
       if (fixed && getComputedStyle(el).position !== 'fixed') continue;
-      out.push({ l: r.left + 10, r: r.right - 10, y: r.top - (Number(el.dataset.capt) || 2), fixed });   // em cima do monte de neve
+      out.push({ l: r.left + 10, r: r.right - 10, y: r.top - capTop(el), fixed });   // em cima do monte de neve
     }
     if (W > 720) out.push({ l: 0, r: W, y: H - 10, fixed: true, floor: true });       // monte de neve do fundo (computador)
     ledges = out;
@@ -730,7 +732,7 @@
     for (let x = -oh; x <= w + oh; x += 2.5) xs.push(x);
     xs.push(w + oh);
     const T0 = xs.map(thick0);                                    // espessura "cheia" em cada ponto (calculada uma vez)
-    const st = { el, w, capH, maxT, k: 1, dents: [], xs, T0, base, oh, M, busy: false, lastBrush: 0, svg: null, drift: null, hl: null, glit: null, ice: [], man: null };
+    const st = { el, w, capH, maxT, inside, k: 1, dents: [], xs, T0, base, oh, M, busy: false, lastBrush: 0, svg: null, drift: null, hl: null, glit: null, ice: [], man: null };
     // espessura atual: cheia × quanto já voltou a crescer × "buracos" feitos pelo rato
     const thickAt = (i) => {
       let t = T0[i] * st.k;
@@ -853,15 +855,21 @@
   function growLoop(now) {
     growRaf = 0;
     if (!caps.on || !growing.size) return;
-    const dt = Math.min(0.2, (now - growLast) / 1000 || 0.05);
-    if (now - growLast < 50) { growRaf = requestAnimationFrame(growLoop); return; }   // ~20 atualizações por segundo chegam
+    const dt = Math.min(0.1, (now - growLast) / 1000 || 0.016);
     growLast = now;
     for (const st of growing) {
       if (!st.el.isConnected) { growing.delete(st); continue; }
-      st.k = Math.min(1, st.k + (1 - st.k) * dt * 0.28 + dt * 0.012);                  // a neve volta a acumular devagar (~10 s)
-      st.dents = st.dents.filter((D) => (D.a -= dt * 0.07) > 0.02);
+      if (st.kt != null) {                                       // a cair (rápido, mas não de repente)
+        st.k += (st.kt - st.k) * Math.min(1, dt * 14);
+        if (Math.abs(st.k - st.kt) < 0.01) { st.k = st.kt; st.kt = null; }
+      } else st.k = Math.min(1, st.k + (1 - st.k) * dt * 0.28 + dt * 0.012);         // a neve volta a acumular devagar (~10 s)
+      for (const D of st.dents) {
+        if (D.t != null) { D.a += (D.t - D.a) * Math.min(1, dt * 12); if (D.a >= D.t * 0.97) D.t = null; }
+        else D.a -= dt * 0.06;
+      }
+      st.dents = st.dents.filter((D) => D.t != null || D.a > 0.02);
       st.shape();
-      if (st.k >= 1 && !st.dents.length) growing.delete(st);
+      if (st.k >= 1 && st.kt == null && !st.dents.length) growing.delete(st);
     }
     if (growing.size) growRaf = requestAnimationFrame(growLoop);
   }
@@ -884,7 +892,9 @@
     st.lastShake = now;
     const k0 = st.k;
     capPuff(st, st.M * 0.6, st.w - st.M * 0.6, k0, 1);
-    st.k = Math.max(0.3, k0 * 0.4);
+    st.kt = Math.max(0.3, k0 * 0.4);
+    knockLanded(el, -Infinity, Infinity);
+    ledgeAt = 0;                                                 // os flocos passam a pousar na neve mais baixa
     st.svg.classList.remove('shake'); void st.svg.getBoundingClientRect(); st.svg.classList.add('shake');
     // um pingente solta-se, cai e volta a formar-se
     const ic = st.ice.filter((p) => !p.classList.contains('fall'));
@@ -897,18 +907,26 @@
     play('pop', { x, rate: 0.5, gain: 0.22 });                   // um "puf" abafado
     st.shape(); keepGrowing(st);
   }
-  function brushCap(el, e) {
-    const st = capState.get(el);
-    if (!st || !caps.motion) return;
-    const now = performance.now();
-    if (now - st.lastBrush < 40) return;
-    st.lastBrush = now;
-    const r = el.getBoundingClientRect(), x = e.clientX - r.left;
+  // flocos que tinham pousado em cima deste monte: se a neve sai, eles também (senão ficavam a flutuar no ar)
+  function knockLanded(el, x0, x1) {
+    if (!cv) return;
+    const r = el.getBoundingClientRect();
+    for (const p of parts) {
+      if (p.t !== 'landed' || p.x < r.left + x0 || p.x > r.left + x1 || p.x < r.left - 4 || p.x > r.right + 4) continue;
+      if (p.y < r.top - 30 || p.y > r.top + 4) continue;
+      Object.assign(p, { t: 'snow', amb: false, z: 0.6, vx: rnd(-40, 40), vy: -rnd(20, 70), ph: 0, tw: 0, sw: 0, rot: 0, vr: 0, life: rnd(0.8, 1.4), max: 1.4 });
+      landedN--;
+    }
+  }
+  function brushCap(st, x, dir) {
     if (x < 0 || x > st.w) return;
-    st.dents.push({ x, a: 0.7, s: 14 });
-    if (st.dents.length > 12) st.dents.shift();
-    capPuff(st, x - 12, x + 12, 1, 0.5);
-    st.shape(); keepGrowing(st);
+    const last = st.dents[st.dents.length - 1];
+    if (last && last.t != null && Math.abs(last.x - x) < 9) return;          // ainda a "cavar" ali ao lado
+    st.dents.push({ x, a: 0, t: 0.6, s: 13 });
+    if (st.dents.length > 14) st.dents.shift();
+    capPuff(st, x - 10 + dir * 6, x + 10 + dir * 6, 1, 0.45);
+    knockLanded(st.el, x - 16, x + 16);
+    keepGrowing(st);
   }
   function snowmanTap(st, x) {
     const b = st.man;
@@ -926,19 +944,36 @@
         return;
       }
     }
+    if (e.button > 0) return;                                     // só o botão principal do rato / toque
     const el = e.target.closest && e.target.closest('[data-capw]');
-    if (el) shakeCap(el, e.clientX);
+    if (!el) return;
+    const inner = e.target.closest('a, button, input, select, textarea, label, [role="tab"], .card, .chip, .gchip');
+    if (inner && inner !== el && el.contains(inner)) return;      // ex.: escrever num campo dentro do cartão não abana a neve
+    shakeCap(el, e.clientX);
   }
   let lastMove = { x: 0, y: 0, t: 0 };
   function onCapMove(e) {
-    if (e.pointerType !== 'mouse') return;
-    const now = performance.now(), dt = Math.max(8, now - lastMove.t), sp = Math.hypot(e.clientX - lastMove.x, e.clientY - lastMove.y) / dt * 1000;
+    if (e.pointerType !== 'mouse' || e.buttons) return;
+    const now = performance.now(), dt = now - lastMove.t;
+    if (dt < 24) return;                                         // ~40 verificações por segundo chegam
+    const dx = e.clientX - lastMove.x, dy = e.clientY - lastMove.y;
+    const prev = lastMove;
     lastMove = { x: e.clientX, y: e.clientY, t: now };
-    if (sp < 450) return;                                        // só um movimento rápido "varre" a neve
-    const el = e.target.closest && e.target.closest('[data-capw]');
-    if (!el) return;
-    const st = capState.get(el), r = el.getBoundingClientRect();
-    if (st && e.clientY < r.top + 14 && e.clientY > r.top - st.maxT * 1.3) brushCap(el, e);
+    if (dt > 120) return;
+    const sp = Math.hypot(dx, dy) / dt * 1000;
+    if (sp < 600 || Math.abs(dx) < Math.abs(dy) * 1.5) return;   // só um gesto rápido e de lado "varre" a neve (não ao ir clicar num botão)
+    for (const svg of caps.set) {
+      const el = svg.parentNode;
+      const st = el && capState.get(el);
+      if (!st || !el.isConnected) continue;
+      const r = el.getBoundingClientRect();
+      const y0 = st.inside ? r.top : r.top - st.capH, y1 = st.inside ? r.top + st.capH : r.top + 4;
+      if (e.clientY < y0 - 2 || e.clientY > y1 || e.clientX < r.left - 6 || e.clientX > r.right + 6) continue;
+      // marca o caminho entre o ponto anterior e este (para não ficar "aos saltos")
+      const steps = Math.min(6, Math.ceil(Math.abs(dx) / 14));
+      for (let i = 1; i <= steps; i++) brushCap(st, prev.x + (dx * i) / steps - r.left, Math.sign(dx));
+      break;
+    }
   }
   function scanCaps() {
     clearTimeout(caps.timer); caps.timer = 0;
