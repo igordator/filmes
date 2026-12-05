@@ -242,7 +242,7 @@
   // ---------------------------------------------------------------- efeitos
   const reduce = () => window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
   let cv = null, ctx = null, W = 0, H = 0, DPR = 1, raf = 0, last = 0, parts = [], cfg = null, active = null, country = 'PT';
-  let ptr = { x: -999, y: -999, t: 0 }, nextAmbientFx = 0, nextVisit = 0, lastTrail = 0, decorEls = [], listeners = [];
+  let ptr = { x: -999, y: -999, t: 0, vx: 0, vy: 0 }, nextAmbientFx = 0, nextVisit = 0, lastTrail = 0, windX = 0, ledges = [], ledgeAt = 0, lastScrollY = 0, landedN = 0, decorEls = [], listeners = [];
   const sprites = new Map();
   const rnd = (a, b) => a + Math.random() * (b - a);
   const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
@@ -265,6 +265,25 @@
   });
   const noteSprite = (n, size, color) => sprite(`n${n}${color}`, size, (g, s) => {
     g.font = `700 ${size}px system-ui,sans-serif`; g.fillStyle = color; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(n, s / 2, s / 2);
+  });
+  // ❄ floco suave (desfocado) e cristal de 6 braços com raminhos (3 variantes)
+  const softFlake = (r) => sprite(`sf${Math.round(r * 4)}`, Math.max(3, Math.ceil(r * 5)), (g, s) => {
+    const c = s / 2, gr = g.createRadialGradient(c, c, 0, c, c, c);
+    gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.4, 'rgba(255,255,255,.8)'); gr.addColorStop(1, 'rgba(215,232,255,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, s, s);
+  });
+  const crystal = (size, v) => sprite(`cr${v}:${size}`, size, (g, s) => {
+    const R = s * 0.4;
+    g.translate(s / 2, s / 2);
+    g.strokeStyle = 'rgba(255,255,255,.96)'; g.lineWidth = Math.max(0.7, s / 24); g.lineCap = 'round';
+    g.shadowColor = 'rgba(185,215,255,.95)'; g.shadowBlur = s / 7;
+    const br = [[0.42, 0.3, 0.7, 0.2], [0.55, 0.36, 0.78, 0.18], [0.35, 0.22, 0.62, 0.28]][v];
+    for (let i = 0; i < 6; i++) {
+      g.save(); g.rotate((i * Math.PI) / 3); g.beginPath(); g.moveTo(0, 0); g.lineTo(0, -R);
+      for (const [t, l] of [[br[0], br[1]], [br[2], br[3]]]) { const L = R * l; g.moveTo(0, -R * t); g.lineTo(-L * 0.85, -R * t - L * 0.75); g.moveTo(0, -R * t); g.lineTo(L * 0.85, -R * t - L * 0.75); }
+      g.stroke(); g.restore();
+    }
+    g.fillStyle = '#fff'; g.beginPath(); g.arc(0, 0, s / 16, 0, 6.28); g.fill();
   });
   const cravoSprite = (size) => sprite('cravo', size, (g, s) => {   // cravo vermelho do 25 de Abril
     const cx = s / 2, cy = s * 0.36;
@@ -299,6 +318,7 @@
     const k = cfg.kind === 'snow' ? 1.6 : cfg.kind === 'confetti' ? 0.55 : cfg.kind === 'fly' ? 0.16 : cfg.kind === 'fireworks' ? 0 : 0.32;
     const extra = cfg.extra && cfg.extra[country];
     if (cfg.kind === 'fireworks') return extra ? Math.max(3, Math.round(base * 0.12)) : 0;
+    if (cfg.kind === 'snow') return Math.max(26, Math.min(110, Math.round(base * 2.4)));     // muitos são flocos minúsculos ao fundo
     return Math.max(3, Math.min(48, Math.round(base * k)));
   };
 
@@ -311,8 +331,15 @@
       return;
     }
     const p = { amb: true, x: rnd(0, W), y: initial ? rnd(0, H) : -20, rot: rnd(0, 6.28), vr: rnd(-1, 1), ph: rnd(0, 6.28), a: 1 };
-    if (k === 'snow') Object.assign(p, { t: 'flake', r: rnd(0.8, 2.6), vy: rnd(14, 42), sw: rnd(8, 22), a: rnd(0.35, 0.8), star: Math.random() < 0.12 });
-    else if (k === 'confetti') Object.assign(p, { t: 'conf', w: rnd(3, 6), hh: rnd(6, 11), vy: rnd(30, 60), sw: rnd(10, 30), c: pick(palette()), a: rnd(0.55, 0.9), vr: rnd(-4, 4) });
+    if (k === 'snow') {
+      const z = Math.random() ** 1.35;                      // 0 = longe (pequeno, lento, desfocado) · 1 = perto
+      const cr = z > 0.7 && Math.random() < 0.55;           // perto: cristais de 6 braços a rodar e a cintilar
+      const bokeh = !cr && z > 0.94;                         // mesmo à frente da "câmara": grande, desfocado, rápido
+      Object.assign(p, { t: 'snow', z, r: bokeh ? rnd(6, 10) : 0.7 + z * 3, vy: (bokeh ? 70 : 10 + z * 50) + rnd(-3, 3), sw: 3 + z * 18,
+        a: bokeh ? rnd(0.16, 0.26) : 0.35 + z * 0.6, bokeh,
+        cr, cs: cr ? Math.round(13 + (z - 0.7) * 50) : 0, cv: (Math.random() * 3) | 0, vr: rnd(-0.9, 0.9), tw: rnd(0, 6.28) });
+    } else
+    if (k === 'confetti') Object.assign(p, { t: 'conf', w: rnd(3, 6), hh: rnd(6, 11), vy: rnd(30, 60), sw: rnd(10, 30), c: pick(palette()), a: rnd(0.55, 0.9), vr: rnd(-4, 4) });
     else if (k === 'down') Object.assign(p, { t: 'spr', s: rnd(14, 22), vy: rnd(22, 46), sw: rnd(10, 26), a: rnd(0.55, 0.85), vr: rnd(-0.8, 0.8),
       img: cfg.sprite === 'cravo' ? null : pick(cfg.emojis), cravo: cfg.sprite === 'cravo' });
     if (p.cravo) p.s = rnd(20, 28);
@@ -330,7 +357,7 @@
     for (let i = 0; i < n; i++) {
       const ang = rnd(0, 6.28), sp = rnd(60, big ? 260 : 170);
       const base = { x, y, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 40, life: rnd(0.9, 1.6), max: 1.6, rot: rnd(0, 6.28), vr: rnd(-6, 6), g: 160 };
-      if (k === 'snow') parts.push({ ...base, t: 'flake', r: rnd(1, 2.8), a: 0.9, g: 30 });
+      if (k === 'snow') { const z = rnd(0.35, 1); parts.push({ ...base, t: 'snow', z, r: 0.6 + z * 2.2, a: 0.9, ph: 0, tw: rnd(0, 6), sw: 0, vr: rnd(-1, 1), cr: z > 0.9, cs: 12, cv: (Math.random() * 3) | 0, life: rnd(1.8, 3), max: 3 }); }
       else if (k === 'confetti') parts.push({ ...base, t: 'conf', w: rnd(3, 6), hh: rnd(6, 10), c: pick(palette()), a: 1 });
       else if (cfg.notes) parts.push({ ...base, t: 'spr', s: rnd(14, 20), note: pick(['♪', '♫', '♬']), nc: pick(['#b9a6ff', '#7ff0dc', '#ffd36b']), a: 1, g: -20 });
       else parts.push({ ...base, t: 'spr', s: rnd(14, 22), img: cfg.sprite === 'cravo' ? null : pick(cfg.emojis), cravo: cfg.sprite === 'cravo', a: 1, g: k === 'up' ? -30 : 120 });
@@ -357,7 +384,7 @@
   function trail(x, y) {   // rasto subtil atrás do rato
     const k = cfg.kind;
     const base = { x: x + rnd(-4, 4), y: y + rnd(-4, 4), vx: rnd(-14, 14), vy: rnd(-10, 20), life: 0.8, max: 0.8, rot: rnd(0, 6), vr: rnd(-3, 3), g: 30 };
-    if (k === 'snow') parts.push({ ...base, t: 'flake', r: rnd(0.8, 1.6), a: 0.8 });
+    if (k === 'snow') parts.push({ ...base, t: 'snow', z: 0.5, r: rnd(0.6, 1.4), a: 0.85, ph: 0, tw: 0, sw: 0, vr: 0, vy: rnd(-10, 10), life: 1.1, max: 1.1 });
     else if (k === 'confetti') parts.push({ ...base, t: 'conf', w: 2.5, hh: 4.5, c: pick(palette()), a: 0.9 });
     else if (k === 'fireworks') parts.push({ ...base, t: 'spark', px: x, py: y, c: pick(palette()), g: 40 });
     else if (cfg.notes) parts.push({ ...base, t: 'spr', s: 10, note: pick(['♪', '♫']), nc: pick(['#b9a6ff', '#7ff0dc', '#ffd36b']), a: 0.8, g: -20 });
@@ -383,9 +410,17 @@
     if (cfg.frecce && now > nextAmbientFx) { frecce(); nextAmbientFx = now + rnd(14000, 22000); }
     if (active.id === 'natal' && now > nextVisit) { sleigh(); nextVisit = now + rnd(45000, 80000); }
     const pNear = now - ptr.t < 1200;
+    if (cfg.kind === 'snow') {
+      const t = now / 1000;
+      // brisa que muda devagar + rajadas de vez em quando (ora para um lado, ora para o outro)
+      windX = 9 * Math.sin(t / 7.3) + 5 * Math.sin(t / 2.9 + 1) + 46 * Math.max(0, Math.sin(t / 19)) ** 6 * (Math.sin(t / 53) > 0 ? 1 : -1);
+      ptr.vx *= 0.9; ptr.vy *= 0.9;
+      if (now - ledgeAt > 700) { ledgeAt = now; findLedges(); }
+    }
     const keep = [];
     for (const p of parts) {
       // o dedo/rato afasta as partículas
+      if (p.t === 'snow' || p.t === 'landed') { if (drawSnow(p, dt, now, pNear)) keep.push(p); continue; }   // drawSnow: true = continua viva
       if (pNear && p.t !== 'rocket' && p.t !== 'frecce' && p.t !== 'splat') {
         const dx = p.x - ptr.x, dy = p.y - ptr.y, d2 = dx * dx + dy * dy;
         if (d2 < 8100 && d2 > 1) { const d = Math.sqrt(d2), f = (90 - d) * 9; p.ox = (p.ox || 0) + (dx / d) * f * dt; p.oy = (p.oy || 0) + (dy / d) * f * dt; }
@@ -396,6 +431,88 @@
     }
     parts = keep;
     if (parts.length > 400) parts.splice(0, parts.length - 400);
+  }
+
+  // ---------- neve: onde pode pousar (topo dos cartões e botões, monte de neve, barra de baixo)
+  const LEDGE_SEL = '.welcome, .set-card, .notice, .hero, .seg, .btn:not(.ghost), #tabs';
+  function findLedges() {
+    const out = [];
+    const els = document.querySelectorAll(LEDGE_SEL);
+    for (let i = 0; i < els.length && out.length < 40; i++) {
+      const el = els[i];
+      if (el.closest('.modal-wrap, .rail-track, .tour')) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 40 || r.bottom < 0 || r.top > H || r.top < 60) continue;
+      const fixed = el.id === 'tabs';
+      if (fixed && getComputedStyle(el).position !== 'fixed') continue;
+      out.push({ l: r.left + 10, r: r.right - 10, y: r.top - (Number(el.dataset.capt) || 2), fixed });   // em cima do monte de neve
+    }
+    if (W > 720) out.push({ l: 0, r: W, y: H - 10, fixed: true, floor: true });       // monte de neve do fundo (computador)
+    ledges = out;
+  }
+  function onScroll() {
+    const y = window.scrollY, dy = y - lastScrollY; lastScrollY = y;
+    if (!dy) return;
+    for (const p of parts) if (p.t === 'landed' && !p.fixed) p.y -= dy;       // a neve pousada anda com a página
+    ledgeAt = 0;
+  }
+  function drawSnow(p, dt, now, pNear) {
+    if (p.t === 'landed') {                                    // pousado: fica um bocadinho e derrete
+      p.life -= dt;
+      if (p.life <= 0 || p.y < -10 || p.y > H + 10) { landedN--; return false; }
+      const k = Math.min(1, p.life / 1.2);
+      ctx.globalAlpha = p.a * k;
+      const img = softFlake(p.r), s = p.r * 5 * (0.6 + 0.4 * k);
+      ctx.drawImage(img, p.x - s / 2, p.y - s / 2, s, s);
+      return true;
+    }
+    p.ph += dt;
+    const prevY = p.y;
+    if (p.amb) {
+      p.x += (windX * (0.3 + p.z) + Math.sin(p.ph * 1.1 + p.tw) * p.sw) * dt;
+      p.y += p.vy * dt;
+    } else {                                                   // floco de um "sopro" (toque): abranda e volta a cair
+      p.vx = p.vx * 0.94 + windX * 0.02; p.vy = p.vy * 0.94 + 26 * dt * 4;
+      p.x += p.vx * dt; p.y += p.vy * dt;
+      if (p.life !== undefined) { p.life -= dt; if (p.life <= 0) return false; }
+    }
+    // o rato/dedo a passar é como uma rajada: empurra a neve na direção do movimento
+    if (pNear) {
+      const dx = p.x - ptr.x, dy = p.y - ptr.y, d2 = dx * dx + dy * dy;
+      if (d2 < 16900) { const k = 1 - Math.sqrt(d2) / 130; p.ox = (p.ox || 0) + ptr.vx * k * 0.05 * (0.4 + p.z); p.oy = (p.oy || 0) + ptr.vy * k * 0.05 * (0.4 + p.z); }
+    }
+    if (p.ox) { p.x += p.ox * dt; p.ox *= 0.93; if (Math.abs(p.ox) < 0.5) p.ox = 0; }
+    if (p.oy) { p.y += p.oy * dt; p.oy *= 0.93; if (Math.abs(p.oy) < 0.5) p.oy = 0; }
+    p.rot += p.vr * dt;
+    // pousar: só os flocos "do meio" (os do fundo passam por trás, os cristais da frente passam à frente)
+    if (p.amb && p.z > 0.22 && !p.cr && !p.bokeh && landedN < 70 && p.y > prevY) {
+      for (const L of ledges) {
+        if (p.x > L.l && p.x < L.r && prevY < L.y && p.y >= L.y) {
+          if (Math.random() < (L.floor ? 0.5 : 0.75)) {
+            parts.push({ t: 'landed', x: p.x, y: L.y - rnd(0, 3), r: Math.max(1.4, p.r * 1.15), a: Math.min(0.95, p.a + 0.1), life: rnd(2.5, 6), fixed: L.fixed });
+            landedN++;
+            return false;
+          }
+          break;
+        }
+      }
+    }
+    // dar a volta (com vento, entra pelo outro lado) e recomeçar em cima
+    if (p.amb) {
+      if (p.x < -24) p.x = W + 20; else if (p.x > W + 24) p.x = -20;
+      if (p.y > H + 12) return false;
+    } else if (p.y > H + 12) return false;
+    const fade = p.life !== undefined && p.max ? Math.min(1, p.life / (p.max * 0.4)) : 1;
+    if (p.cr) {
+      ctx.globalAlpha = p.a * fade * (0.78 + 0.22 * Math.sin(now / 260 + p.tw));      // cintila
+      const img = crystal(p.cs, p.cv), s = p.cs * 1.3;
+      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot); ctx.drawImage(img, -s / 2, -s / 2, s, s); ctx.restore();
+    } else {
+      ctx.globalAlpha = p.a * fade;
+      const img = softFlake(p.r), s = p.r * 5;
+      ctx.drawImage(img, p.x - s / 2, p.y - s / 2, s, s);
+    }
+    return true;
   }
 
   // desenha e devolve true quando a partícula acabou
@@ -453,13 +570,7 @@
       p.vx *= 0.985; p.vy += (p.g || 0) * dt; p.x += p.vx * dt; p.y += p.vy * dt; p.rot += p.vr * dt;
     }
     ctx.globalAlpha = (p.a ?? 1) * fade;
-    if (p.t === 'flake') {
-      ctx.fillStyle = '#fff';
-      if (p.star) {
-        ctx.strokeStyle = '#fff'; ctx.lineWidth = 0.9; const r = p.r * 2.4;
-        ctx.beginPath(); for (let i = 0; i < 3; i++) { const a = p.rot + (i * Math.PI) / 3; ctx.moveTo(p.x - Math.cos(a) * r, p.y - Math.sin(a) * r); ctx.lineTo(p.x + Math.cos(a) * r, p.y + Math.sin(a) * r); } ctx.stroke();
-      } else { ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 6.28); ctx.fill(); }
-    } else if (p.t === 'conf') {
+    if (p.t === 'conf') {
       ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot); ctx.scale(1, Math.cos(p.rot * 2));
       ctx.fillStyle = p.c; ctx.fillRect(-p.w / 2, -p.hh / 2, p.w, p.hh); ctx.restore();
     } else if (p.t === 'spr') {
@@ -537,6 +648,294 @@
   }
   function undecorate() { decorEls.forEach((e) => e.remove()); decorEls = []; }
 
+  // ---------------------------------------------------------------- montes de neve nos botões e cartões
+  // Cada elemento recebe o SEU monte (SVG gerado à largura dele): mais grosso ao meio, fino nas pontas,
+  // a sair um bocadinho para fora, com sombra, pingentes de gelo e um ou outro brilho. Sempre igual para o mesmo elemento.
+  const CAP_SEL = '.btn, .welcome, .set-card, .notice, .seg, .hero, .modal-head, #tabs';
+  const SVGNS = 'http://www.w3.org/2000/svg';
+  const caps = { on: false, motion: false, set: new Set(), mo: null, timer: 0, poll: 0, uid: 0 };
+  const seeded = (seed) => () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const hashStr = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
+  const smooth = (e0, e1, x) => { const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
+  const capState = new WeakMap();                                  // elemento → estado do monte (para o abanar e o rato "limpar" a neve)
+  function buildCap(el) {
+    const w = Math.round(el.offsetWidth);
+    if (w < 28 || el.closest('.festa-garland, .tour')) return;
+    const small = el.classList.contains('small'), btn = el.classList.contains('btn');
+    const inside = el.classList.contains('hero') || el.classList.contains('modal-head');   // estes cortam o que sai para fora
+    let maxT = btn ? (small ? 8 : 12) : inside ? 8 : el.id === 'tabs' ? 11 : 16;        // espessura máxima da neve
+    const ice = btn ? (small ? 4 : 6) : 12;                                                // comprimento máximo dos pingentes
+    const rad = inside ? 0 : Math.min(w / 2, parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0);
+    // se houver outro botão/cartão logo por cima (ex.: botões empilhados no telemóvel), a neve fica mais baixa para não o tapar
+    if (!inside) {
+      const prev = el.previousElementSibling;
+      if (prev && !prev.hidden) {
+        const pr = prev.getBoundingClientRect(), er = el.getBoundingClientRect();
+        const gap = er.top - pr.bottom;
+        if (pr.width && pr.left < er.right && pr.right > er.left && gap >= 0 && gap < maxT * 1.35) maxT = Math.max(4, (gap - 1) / 1.35);
+      }
+    }
+    const capH = Math.ceil(maxT * 1.35), oh = inside ? 0 : 1.5;
+    const R = seeded(hashStr(`${el.className}|${el.textContent.slice(0, 40)}|${w}`));
+    const p1 = R() * 6.3, p2 = R() * 6.3;
+    // montinhos "fofos" espalhados ao acaso (é isto que tira o ar de padrão repetido)
+    const lumps = Array.from({ length: Math.max(2, Math.round(w / 45)) }, () => ({ x: R() * w, a: 0.25 + R() * 0.45, s: 7 + R() * 22 }));
+    const E = Math.max(10, Math.min(30, rad * 0.9 + 6, w * 0.25)), M = Math.max(rad, E);
+    // a base da neve segue o canto arredondado (escorrega pela curva)
+    const arc = (x) => { if (!rad) return 0; const u = x < rad ? rad - x : x > w - rad ? x - (w - rad) : 0; return u > 0 ? rad - Math.sqrt(Math.max(0, rad * rad - u * u)) : 0; };
+    const base = (x) => capH + Math.min(rad, arc(Math.max(0, Math.min(w, x))));
+    const thick0 = (x) => {
+      const taper = smooth(-oh, E, x) * smooth(-oh, E, w - x);
+      let n = 0.55 + 0.16 * Math.sin(x / Math.max(40, w * 0.31) + p1) + 0.06 * Math.sin(x / 13 + p2);
+      for (const L of lumps) n += L.a * Math.exp(-(((x - L.x) / L.s) ** 2));
+      return maxT * (0.15 + 0.85 * taper) * Math.max(0.3, Math.min(1.25, n)) * (0.35 + 0.65 * taper);
+    };
+    const xs = [];
+    for (let x = -oh; x <= w + oh; x += 2.5) xs.push(x);
+    xs.push(w + oh);
+    const T0 = xs.map(thick0);                                    // espessura "cheia" em cada ponto (calculada uma vez)
+    const st = { el, w, capH, maxT, k: 1, dents: [], xs, T0, base, oh, M, busy: false, lastBrush: 0, svg: null, drift: null, hl: null, glit: null, ice: [], man: null };
+    // espessura atual: cheia × quanto já voltou a crescer × "buracos" feitos pelo rato
+    const thickAt = (i) => {
+      let t = T0[i] * st.k;
+      for (const D of st.dents) t *= 1 - D.a * Math.exp(-(((xs[i] - D.x) / D.s) ** 2));
+      return Math.max(0.6, t);
+    };
+    st.thickX = (x) => { const i = Math.max(0, Math.min(xs.length - 1, Math.round((x + oh) / 2.5))); return thickAt(i); };
+    st.shape = () => {
+      const pts = xs.map((x, i) => [x, base(x) - thickAt(i)]);
+      let d = `M${-oh},${base(-oh).toFixed(1)}L${pts[0][0]},${pts[0][1].toFixed(1)}`;
+      for (let i = 1; i < pts.length; i++) {                     // curva suave pelos pontos médios
+        const [x0, y0] = pts[i - 1], [x1, y1] = pts[i];
+        d += `Q${x0},${y0.toFixed(1)} ${((x0 + x1) / 2).toFixed(1)},${((y0 + y1) / 2).toFixed(1)}`;
+      }
+      // borda de baixo: acompanha o topo do elemento (e as curvas dos cantos), 1px por cima da borda
+      d += `L${w + oh},${(base(w + oh) + 0.6).toFixed(1)}`;
+      for (let x = w; x >= 0; x -= 3) d += `L${x},${(base(x) + 1.2).toFixed(1)}`;
+      let hl = `M${pts[0][0]},${(pts[0][1] + 1).toFixed(1)}`;
+      for (let i = 1; i < pts.length; i++) hl += `L${pts[i][0]},${(pts[i][1] + 1).toFixed(1)}`;
+      st.drift.setAttribute('d', `${d}Z`); st.shadow.setAttribute('d', `${d}Z`);
+      st.hl.setAttribute('d', hl);
+      const full = st.k > 0.86 && !st.dents.length;
+      if (st.glit) st.glit.style.opacity = full ? '1' : '0';    // os brilhos só voltam quando a neve volta
+      if (st.man) st.man.style.transform = `translateY(${(st.T0man - st.thickX(st.manX)).toFixed(1)}px)`;
+    };
+    const id = `sc${++caps.uid}`;
+    const svg = document.createElementNS(SVGNS, 'svg');
+    svg.setAttribute('class', caps.motion ? 'snowcap' : 'snowcap still'); svg.setAttribute('aria-hidden', 'true');
+    const hh = capH + Math.max(ice + 16, Math.min(rad, maxT * 1.6)) + 4;
+    const top = btn ? 0 : 26;                                     // espaço extra em cima (para o boneco de neve)
+    svg.setAttribute('width', String(w + oh * 2)); svg.setAttribute('height', String(hh + top));
+    svg.setAttribute('viewBox', `${-oh} ${-top} ${w + oh * 2} ${hh + top}`);
+    svg.style.left = `${-oh}px`; svg.style.top = inside ? '0px' : `${-capH - top}px`;
+    const mk = (tag, attrs) => { const n = document.createElementNS(SVGNS, tag); for (const k in attrs) n.setAttribute(k, attrs[k]); return n; };
+    const defs = mk('defs', {});
+    const g1 = mk('linearGradient', { id: `${id}a`, x1: '0', y1: '0', x2: '0', y2: '1' });
+    [['0', '#ffffff'], ['.5', '#f3f8ff'], ['1', '#c3d6ef']].forEach(([o, c]) => g1.append(mk('stop', { offset: o, 'stop-color': c })));
+    const g2 = mk('linearGradient', { id: `${id}b`, x1: '0', y1: '0', x2: '0', y2: '1' });
+    [['0', '#ffffff', '1'], ['.6', '#e3efff', '.85'], ['1', '#bcd6f5', '.15']].forEach(([o, c, op]) => g2.append(mk('stop', { offset: o, 'stop-color': c, 'stop-opacity': op })));
+    const g3 = mk('radialGradient', { id: `${id}c` });
+    [['0', '#ffffff', '1'], ['.4', '#e8f3ff', '.6'], ['1', '#cfe4ff', '0']].forEach(([o, c, op]) => g3.append(mk('stop', { offset: o, 'stop-color': c, 'stop-opacity': op })));
+    defs.append(g1, g2, g3); svg.append(defs);
+    // pingentes de gelo (só onde há neve grossa); alguns pingam uma gota de vez em quando
+    const n = Math.round((w / 85) * (0.5 + R() * 0.8));
+    for (let i = 0; i < n; i++) {
+      const x = M + R() * Math.max(1, w - 2 * M);
+      if (thick0(x) < maxT * 0.5) continue;
+      const len = ice * (0.35 + R() * 0.65), wd = 1.4 + R() * 1.4, y0 = capH + 0.8;
+      const ic = mk('path', { class: 'ic', d: `M${(x - wd).toFixed(1)},${y0}L${(x + wd).toFixed(1)},${y0}Q${(x + wd * 0.35).toFixed(1)},${(y0 + len * 0.55).toFixed(1)} ${x.toFixed(1)},${(y0 + len).toFixed(1)}Q${(x - wd * 0.35).toFixed(1)},${(y0 + len * 0.55).toFixed(1)} ${(x - wd).toFixed(1)},${y0}Z`, fill: `url(#${id}b)` });
+      svg.append(ic); st.ice.push(ic);
+      if (!btn && len > ice * 0.6 && R() < 0.5) {
+        const drop = mk('ellipse', { class: 'drip', cx: x.toFixed(1), cy: (y0 + len + 1).toFixed(1), rx: '1', ry: '1.3', fill: '#d9ecff' });
+        drop.style.animationDelay = `${(R() * 9).toFixed(1)}s`; drop.style.animationDuration = `${(8 + R() * 6).toFixed(1)}s`;
+        svg.append(drop);
+      }
+    }
+    st.shadow = mk('path', { fill: '#000', 'fill-opacity': '.3', transform: 'translate(0 1.6)' });   // sombra fixa (um filtro faria o browser redesenhar tudo a cada brilho)
+    st.drift = mk('path', { fill: `url(#${id}a)` });
+    st.hl = mk('path', { fill: 'none', stroke: '#ffffff', 'stroke-width': '1.1', 'stroke-opacity': '.95', 'stroke-linecap': 'round' });
+    svg.append(st.shadow, st.drift, st.hl);
+    svg.append(mk('path', { d: `M${M},${capH - 0.6}L${w - M},${capH - 0.6}`, stroke: '#9fbbe0', 'stroke-width': '1.6', 'stroke-opacity': '.4', 'stroke-linecap': 'round' }));
+    // purpurina: pontinhos que cintilam (mais rápido quando o rato passa por cima) e uma ou outra estrelinha nos cartões
+    st.glit = mk('g', { class: 'glit' });
+    const nG = btn ? Math.max(2, Math.round(w / 45)) : Math.min(16, Math.round(w / 50) + 3);
+    for (let i = 0; i < nG; i++) {
+      const x = M * 0.7 + R() * Math.max(1, w - 1.4 * M), y = base(x) - thick0(x) * (0.25 + R() * 0.6);
+      const c = mk('circle', { cx: x.toFixed(1), cy: y.toFixed(1), r: (0.45 + R() * 0.55).toFixed(2), fill: R() < 0.25 ? '#cfe6ff' : '#ffffff', class: 'sp' });
+      c.style.animationDelay = `${(R() * 2.6).toFixed(2)}s`;
+      st.glit.append(c);
+    }
+    if (!btn) for (let i = 0; i < Math.min(3, Math.round(w / 260) + 1); i++) {
+      const x = M + R() * Math.max(1, w - 2 * M), y = base(x) - thick0(x) + 1.5, s = 2.6 + R() * 1.6;
+      const star = mk('path', { class: 'cstar', fill: `url(#${id}c)`, d: `M${x},${y - s}Q${x},${y} ${x + s},${y}Q${x},${y} ${x},${y + s}Q${x},${y} ${x - s},${y}Q${x},${y} ${x},${y - s}Z` });
+      star.style.animationDelay = `${(R() * 4).toFixed(2)}s`;
+      st.glit.append(star);
+    }
+    svg.append(st.glit);
+    // um bonequinho de neve no cartão de boas-vindas (toca-lhe!)
+    if (el.classList.contains('welcome') && w > 220) {
+      st.manX = w - Math.max(M + 26, w * 0.12); st.T0man = thick0(st.manX);
+      const bx = st.manX, by = base(bx) - thick0(bx) + 2;
+      const man = mk('g', { class: 'snowman' });
+      const body = mk('g', { class: 'sm-body' });
+      body.append(
+        mk('ellipse', { cx: bx, cy: by + 0.5, rx: 9, ry: 1.8, fill: '#9fbbe0', opacity: '.5' }),
+        mk('circle', { cx: bx, cy: by - 7, r: 7.5, fill: `url(#${id}a)` }),
+        mk('circle', { cx: bx, cy: by - 18, r: 5.4, fill: `url(#${id}a)` }),
+        mk('path', { d: `M${bx - 5},${by - 14.5}Q${bx},${by - 12} ${bx + 5},${by - 14.5}L${bx + 5.5},${by - 13}Q${bx},${by - 10.5} ${bx - 5.5},${by - 13}Z`, fill: '#e5484d' }),
+        mk('path', { d: `M${bx + 3},${by - 13.5}l1.5,6l2.4,-0.6l-1.6,-5.6Z`, fill: '#c9363b' }),
+        mk('circle', { cx: bx - 1.9, cy: by - 19, r: 0.75, fill: '#26303e' }),
+        mk('circle', { cx: bx + 1.9, cy: by - 19, r: 0.75, fill: '#26303e' }),
+        mk('path', { d: `M${bx},${by - 17.6}l4.2,1l-4.2,0.9Z`, fill: '#f28c28' }),
+        mk('circle', { cx: bx, cy: by - 8.5, r: 0.7, fill: '#26303e' }),
+        mk('circle', { cx: bx, cy: by - 5.5, r: 0.7, fill: '#26303e' }),
+        mk('path', { d: `M${bx - 4.5},${by - 23}h9v1.3h-9Z M${bx - 3},${by - 23}v-5h6v5Z`, fill: '#26303e' }),
+        mk('path', { d: `M${bx - 3},${by - 24.6}h6v1.1h-6Z`, fill: '#e5484d' }),
+        mk('path', { d: `M${bx - 7},${by - 9}l-6,-4 M${bx - 10},${by - 11}l-1,-3`, stroke: '#7a5236', 'stroke-width': '1.1', 'stroke-linecap': 'round', fill: 'none' }),
+      );
+      const arm = mk('path', { class: 'sm-arm', d: `M${bx + 7},${by - 9}l6,-4 M${bx + 10},${by - 11}l2,-2.6`, stroke: '#7a5236', 'stroke-width': '1.1', 'stroke-linecap': 'round', fill: 'none' });
+      body.append(arm);
+      man.append(mk('rect', { x: bx - 12, y: by - 30, width: 24, height: 31, fill: 'transparent' }), body);   // área de toque maior
+      const title = mk('title', {}); title.textContent = '☃'; man.append(title);
+      st.man = man; svg.append(man);
+    }
+    const old = el.querySelector(':scope > .snowcap');
+    if (old) { old.remove(); caps.set.delete(old); }
+    st.svg = svg;
+    st.shape();
+    el.append(svg);
+    el.dataset.capw = String(w);
+    el.dataset.capt = String(Math.round(maxT * 0.75));            // altura média da neve (para os flocos pousarem em cima dela)
+    caps.set.add(svg);
+    capState.set(el, st);
+  }
+
+  // ---- interação: tocar abana a neve (cai e volta a crescer); o rato a passar rápido "limpa" um bocadinho
+  const growing = new Set();
+  let growRaf = 0, growLast = 0;
+  function growLoop(now) {
+    growRaf = 0;
+    if (!caps.on || !growing.size) return;
+    const dt = Math.min(0.2, (now - growLast) / 1000 || 0.05);
+    if (now - growLast < 50) { growRaf = requestAnimationFrame(growLoop); return; }   // ~20 atualizações por segundo chegam
+    growLast = now;
+    for (const st of growing) {
+      if (!st.el.isConnected) { growing.delete(st); continue; }
+      st.k = Math.min(1, st.k + (1 - st.k) * dt * 0.28 + dt * 0.012);                  // a neve volta a acumular devagar (~10 s)
+      st.dents = st.dents.filter((D) => (D.a -= dt * 0.07) > 0.02);
+      st.shape();
+      if (st.k >= 1 && !st.dents.length) growing.delete(st);
+    }
+    if (growing.size) growRaf = requestAnimationFrame(growLoop);
+  }
+  const keepGrowing = (st) => { growing.add(st); if (!growRaf) { growLast = performance.now(); growRaf = requestAnimationFrame(growLoop); } };
+  // flocos que saltam do monte (no canvas, se a animação estiver ligada)
+  function capPuff(st, from, to, k0, strength) {
+    if (!cv) return;
+    const r = st.el.getBoundingClientRect(), n = Math.min(26, Math.round(((to - from) / 14) * strength) + 4);
+    for (let i = 0; i < n; i++) {
+      const x = rnd(from, to), z = rnd(0.45, 1);
+      parts.push({ t: 'snow', x: r.left + x, y: r.top - st.thickX(x) * k0 * rnd(0.3, 1), vx: rnd(-70, 70) + windX, vy: -rnd(30, 140) * strength,
+        z, r: 0.7 + z * 1.6, a: 0.95, ph: 0, tw: rnd(0, 6), sw: 0, rot: 0, vr: 0, life: rnd(1.1, 2), max: 2 });
+    }
+  }
+  function shakeCap(el, x) {
+    const st = capState.get(el);
+    if (!st || !caps.motion) return;
+    const now = performance.now();
+    if (now - st.lastShake < 350) return;
+    st.lastShake = now;
+    const k0 = st.k;
+    capPuff(st, st.M * 0.6, st.w - st.M * 0.6, k0, 1);
+    st.k = Math.max(0.3, k0 * 0.4);
+    st.svg.classList.remove('shake'); void st.svg.getBoundingClientRect(); st.svg.classList.add('shake');
+    // um pingente solta-se, cai e volta a formar-se
+    const ic = st.ice.filter((p) => !p.classList.contains('fall'));
+    if (ic.length && Math.random() < 0.7) {
+      const p = ic[(Math.random() * ic.length) | 0];
+      p.classList.add('fall');
+      setTimeout(() => { p.classList.remove('fall'); p.classList.add('regrow'); setTimeout(() => p.classList.remove('regrow'), 6000); }, 900);
+      play(sounds().bulb || 'plim', { x, rate: 1.7, gain: 0.18 });
+    }
+    play('pop', { x, rate: 0.5, gain: 0.22 });                   // um "puf" abafado
+    st.shape(); keepGrowing(st);
+  }
+  function brushCap(el, e) {
+    const st = capState.get(el);
+    if (!st || !caps.motion) return;
+    const now = performance.now();
+    if (now - st.lastBrush < 40) return;
+    st.lastBrush = now;
+    const r = el.getBoundingClientRect(), x = e.clientX - r.left;
+    if (x < 0 || x > st.w) return;
+    st.dents.push({ x, a: 0.7, s: 14 });
+    if (st.dents.length > 12) st.dents.shift();
+    capPuff(st, x - 12, x + 12, 1, 0.5);
+    st.shape(); keepGrowing(st);
+  }
+  function snowmanTap(st, x) {
+    const b = st.man;
+    b.classList.remove('hop'); void b.getBoundingClientRect(); b.classList.add('hop');
+    play(sounds().tap || 'guizos', { x, gain: 0.7 });
+    if (cv) { const r = b.getBoundingClientRect(); addBurst(r.left + r.width / 2, r.top + 6, false); }
+  }
+  function onCapDown(e) {
+    // o boneco: conta a posição (no telemóvel as luzes da grinalda ficam por cima dele)
+    for (const m of document.querySelectorAll('.snowcap .snowman')) {
+      const r = m.getBoundingClientRect();
+      if (e.clientX >= r.left - 4 && e.clientX <= r.right + 4 && e.clientY >= r.top - 4 && e.clientY <= r.bottom + 2) {
+        const st = capState.get(m.closest('[data-capw]'));
+        if (st) { snowmanTap(st, e.clientX); e.stopPropagation(); }   // só o boneco responde (não a luz que está por cima)
+        return;
+      }
+    }
+    const el = e.target.closest && e.target.closest('[data-capw]');
+    if (el) shakeCap(el, e.clientX);
+  }
+  let lastMove = { x: 0, y: 0, t: 0 };
+  function onCapMove(e) {
+    if (e.pointerType !== 'mouse') return;
+    const now = performance.now(), dt = Math.max(8, now - lastMove.t), sp = Math.hypot(e.clientX - lastMove.x, e.clientY - lastMove.y) / dt * 1000;
+    lastMove = { x: e.clientX, y: e.clientY, t: now };
+    if (sp < 450) return;                                        // só um movimento rápido "varre" a neve
+    const el = e.target.closest && e.target.closest('[data-capw]');
+    if (!el) return;
+    const st = capState.get(el), r = el.getBoundingClientRect();
+    if (st && e.clientY < r.top + 14 && e.clientY > r.top - st.maxT * 1.3) brushCap(el, e);
+  }
+  function scanCaps() {
+    caps.timer = 0;
+    if (!caps.on) return;
+    for (const el of document.querySelectorAll(CAP_SEL)) {
+      if (el.id === 'tabs' && getComputedStyle(el).position !== 'fixed') continue;   // no computador a barra não é "flutuante"
+      const w = Math.round(el.offsetWidth);
+      if (!w) continue;
+      if (el.dataset.capw !== String(w) || !el.querySelector(':scope > .snowcap')) buildCap(el);
+    }
+  }
+  const scheduleCaps = () => { if (caps.on && !caps.timer) caps.timer = setTimeout(scanCaps, 120); };
+  function startCaps(motion) {
+    if (caps.on) return;
+    caps.on = true; caps.motion = !!motion;
+    if (motion) { document.addEventListener('pointerdown', onCapDown, { passive: true, capture: true }); document.addEventListener('pointermove', onCapMove, { passive: true }); }
+    caps.mo = new MutationObserver(scheduleCaps);
+    caps.mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
+    window.addEventListener('resize', scheduleCaps);
+    caps.poll = setInterval(scanCaps, 2500);
+    scanCaps();
+  }
+  function stopCaps() {
+    if (!caps.on) return;
+    caps.on = false;
+    document.removeEventListener('pointerdown', onCapDown, { capture: true }); document.removeEventListener('pointermove', onCapMove);
+    growing.clear(); cancelAnimationFrame(growRaf); growRaf = 0;
+    if (caps.mo) caps.mo.disconnect();
+    window.removeEventListener('resize', scheduleCaps);
+    clearInterval(caps.poll); clearTimeout(caps.timer); caps.timer = 0;
+    for (const s of caps.set) { if (s.parentNode) { delete s.parentNode.dataset.capw; delete s.parentNode.dataset.capt; s.remove(); } }
+    caps.set.clear();
+  }
+
   // ---------------------------------------------------------------- ligar / desligar
   const INTERACTIVE = 'a, button, input, select, textarea, label, .card, .modal-wrap, .tour, [role="tab"], .chip, .rail-track, nav, .toast, .festa-garland, .festa-spider';
   function on(t, ev, fn, opt) { t.addEventListener(ev, fn, opt); listeners.push([t, ev, fn, opt]); }
@@ -551,6 +950,7 @@
     const fc = COUNTRIES[country];
     root.style.setProperty('--flag', fc.mini || `linear-gradient(90deg, ${fc.colors.join(', ')})`);
     root.style.setProperty('--flagline', `linear-gradient(90deg, ${fc.colors.map((c, i) => `${c} ${(i * 100) / fc.colors.length}%, ${c} ${((i + 1) * 100) / fc.colors.length}%`).join(', ')})`);
+    if ((festa.ui || '').includes('snow')) startCaps(!(reduce() || opts.motion === false));          // os montes de neve também aparecem em «Só cores»
     if (cfg.tint) { root.style.setProperty('--festa1', cfg.tint[0]); root.style.setProperty('--festa2', cfg.tint[1]); }
     else { const c = COUNTRIES[country].colors; root.style.setProperty('--festa1', c[0]); root.style.setProperty('--festa2', c[c.length - 1]); }
     SND.on = opts.sound !== false;
@@ -566,18 +966,23 @@
     for (let i = 0; i < targetCount(); i++) spawnAmbient(true);
     nextAmbientFx = performance.now() + (cfg.kind === 'fireworks' ? 1500 : 6000);
     nextVisit = performance.now() + rnd(9000, 16000);
-    on(window, 'resize', resize);
+    on(window, 'resize', () => { resize(); ledgeAt = 0; });
+    lastScrollY = window.scrollY; landedN = 0;
+    on(window, 'scroll', onScroll, { passive: true });
     on(window, 'pointermove', (e) => {
       const now = performance.now();
-      ptr = { x: e.clientX, y: e.clientY, t: now };
+      const dtm = Math.max(16, now - ptr.t);
+      const vx = ptr.t ? ((e.clientX - ptr.x) / dtm) * 1000 : 0, vy = ptr.t ? ((e.clientY - ptr.y) / dtm) * 1000 : 0;
+      ptr = { x: e.clientX, y: e.clientY, t: now, vx: Math.max(-1500, Math.min(1500, vx)), vy: Math.max(-1500, Math.min(1500, vy)) };
       if (e.pointerType === 'mouse' && now - lastTrail > 45 && !document.hidden) { lastTrail = now; trail(e.clientX, e.clientY); }
     }, { passive: true });
     on(window, 'pointerdown', (e) => {
-      ptr = { x: e.clientX, y: e.clientY, t: performance.now() };
+      ptr = { x: e.clientX, y: e.clientY, t: performance.now(), vx: 0, vy: 0 };
       if (!SND.ctx && SND.on) { audio(); preloadSounds(); }            // o som só arranca depois de um toque (regra dos browsers)
       const sl = parts.find((p) => p.t === 'sleigh' && !p.hit && Math.abs(p.x - 20 - e.clientX) < 80 && Math.abs(p.y - e.clientY) < 40);
       if (sl) { sl.hit = true; giftDrop(sl.x, sl.y); play('natal', { x: e.clientX }); return; }
       if (e.target.closest && e.target.closest(INTERACTIVE)) return;     // não atrapalha botões nem cartões
+      if (e.target.closest && e.target.closest('[data-capw], .snowman')) return;   // aí quem responde é o monte de neve
       addBurst(e.clientX, e.clientY, false);
       tapSound(e.clientX);
     }, { passive: true });
@@ -590,6 +995,7 @@
     if (cv) cv.remove();
     cv = null; ctx = null; parts = []; active = null; cfg = null;
     undecorate();
+    stopCaps();
     const root = document.documentElement;
     delete root.dataset.festa; delete root.dataset.festaStyle;
     ['--festa1', '--festa2', '--flag', '--flagline'].forEach((v) => root.style.removeProperty(v));
