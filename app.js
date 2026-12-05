@@ -1,0 +1,1151 @@
+'use strict';
+/* =====================================================================
+   FILMES — app (PWA)
+   - Todo o texto que vem de fora é inserido como TEXTO (nunca como HTML),
+     por isso não dá para injetar código através de títulos/descrições.
+   - A segurança real está na base de dados (RLS) e nas Edge Functions.
+   ===================================================================== */
+(() => {
+  // Não deixar a app ser embutida noutro site (proteção contra "clickjacking")
+  if (window.top !== window.self) { document.body.textContent = ''; return; }
+
+  const CFG = window.FILMES_CONFIG;
+  const sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_KEY, {
+    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'filmes-auth' },
+  });
+
+  const VERSION = '1.0.0';
+  const SAFE_PATH = /^\/[A-Za-z0-9_.-]+$/;
+  const imgUrl = (p, size = 'w342') => (p && SAFE_PATH.test(p) ? `https://image.tmdb.org/t/p/${size}${p}` : null);
+
+  const S = {
+    uid: null, email: null,
+    data: { members: [], profiles: [], pm: [], movies: [], ratings: [], proposals: [], votes: [] },
+    news: { now_playing: [], upcoming: [], at: 0 },
+    tab: 'quero_ver', profileId: null, views: {}, channel: null,
+    flushing: false, loading: false, reloadTimer: null, details: new Map(), started: false,
+  };
+
+  /* ------------------------------ utilidades ------------------------------ */
+  const $ = (sel, root = document) => root.querySelector(sel);
+  function h(tag, props, ...kids) {
+    const el = document.createElement(tag);
+    if (props) for (const [k, v] of Object.entries(props)) {
+      if (v == null || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k === 'style') for (const [a, b] of Object.entries(v)) el.style.setProperty(a, b);
+      else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
+      else if (k === 'value' || k === 'checked' || k === 'disabled' || k === 'selected') el[k] = v;
+      else el.setAttribute(k, v === true ? '' : String(v));
+    }
+    const add = (c) => {
+      if (c == null || c === false) return;
+      if (Array.isArray(c)) c.forEach(add);
+      else el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+    };
+    kids.forEach(add);
+    return el;
+  }
+  // Substitui o conteúdo de um elemento (aceita listas e ignora null)
+  function fill(el, ...kids) {
+    el.replaceChildren();
+    const add = (c) => {
+      if (c == null || c === false) return;
+      if (Array.isArray(c)) c.forEach(add);
+      else el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+    };
+    kids.forEach(add);
+    return el;
+  }
+  const K = (n) => `filmes.${n}.${S.uid}`;
+  const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
+  const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* cheio */ } };
+  const year = (d) => (d ? String(d).slice(0, 4) : '');
+  const fmtDate = (iso) => (iso ? new Date(iso).toLocaleString('pt-PT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
+  const fmtDay = (d) => (d ? new Date(d + 'T12:00:00').toLocaleDateString('pt-PT', { day: 'numeric', month: 'long', year: 'numeric' }) : '');
+  const fmtRuntime = (m) => (m ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}min` : '');
+  const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
+  const online = () => navigator.onLine;
+  const NO_EMAIL = '@filmes.local';   // contas só com nome de utilizador
+  const toLoginEmail = (x) => (x.includes('@') ? x : `${x}${NO_EMAIL}`).trim().toLowerCase();
+  const hasRealEmail = (e) => !!e && !e.toLowerCase().endsWith(NO_EMAIL);
+  const accountLabel = (e) => (hasRealEmail(e) ? e : (e || '').split('@')[0]);
+  const isNetErr = (e) => !!e && (e.offline || /failed to fetch|networkerror|network request|load failed|fetch failed|sem liga/i.test(e.message || String(e)));
+
+  function toast(msg, type = 'ok', ms = 3500) {
+    const box = $('#toasts');
+    if ([...box.children].some((x) => x.textContent === msg && !x.classList.contains('out'))) return;   // sem repetidos
+    while (box.children.length >= 3) box.firstChild.remove();                                           // no máximo 3
+    const t = h('div', { class: `toast ${type}`, role: 'status' }, msg);
+    box.append(t);
+    setTimeout(() => t.classList.add('out'), ms);
+    setTimeout(() => t.remove(), ms + 400);
+  }
+  function modal(title, body, { wide = false, onClose } = {}) {
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    const close = () => { wrap.remove(); document.removeEventListener('keydown', onKey); if (onClose) onClose(); };
+    const wrap = h('div', { class: 'modal-wrap', onclick: (e) => { if (e.target === wrap) close(); } },
+      h('div', { class: `modal ${wide ? 'wide' : ''}`, role: 'dialog', 'aria-modal': 'true' },
+        h('div', { class: 'modal-head' }, h('h2', null, title), h('button', { class: 'icon-btn', 'aria-label': 'Fechar', onclick: () => close() }, '✕')),
+        h('div', { class: 'modal-body' }, body)));
+    document.addEventListener('keydown', onKey);
+    $('#modals').append(wrap);
+    return close;
+  }
+  function confirmBox(text, okLabel = 'Confirmar', danger = false) {
+    return new Promise((resolve) => {
+      let answered = false;
+      const done = (v) => { answered = true; close(); resolve(v); };
+      const close = modal('Confirmar', [
+        h('p', null, text),
+        h('div', { class: 'row end' },
+          h('button', { class: 'btn ghost', onclick: () => done(false) }, 'Cancelar'),
+          h('button', { class: `btn ${danger ? 'danger' : ''}`, onclick: () => done(true) }, okLabel)),
+      ], { onClose: () => { if (!answered) resolve(false); } });
+    });
+  }
+
+  async function rpc(fn, args) {
+    const { data, error } = await sb.rpc(fn, args);
+    if (error) throw new Error(error.message);
+    return data;
+  }
+  async function q(promise) {
+    const { data, error } = await promise;
+    if (error) { const e = new Error(error.message); e.code = error.code; throw e; }
+    return data;
+  }
+  async function callFn(name, body) {
+    const { data, error } = await sb.functions.invoke(name, { body });
+    if (error) {
+      if (error.name === 'FunctionsFetchError') { const e = new Error('Sem ligação'); e.offline = true; throw e; }
+      let msg = 'Erro no servidor';
+      try { const j = await error.context.json(); if (j && j.error) msg = j.error; } catch { /* sem corpo */ }
+      throw new Error(msg);
+    }
+    return data;
+  }
+
+  /* --------------------------- dados e cache local --------------------------- */
+  const D = () => S.data;
+  const memberName = (uid) => (D().members.find((m) => m.user_id === uid) || {}).display_name || (uid === S.uid ? 'Eu' : 'Alguém');
+  const profileById = (id) => D().profiles.find((p) => p.id === id);
+  const profileMemberIds = (pid) => D().pm.filter((x) => x.profile_id === pid).map((x) => x.user_id);
+  const isShared = (pid) => profileMemberIds(pid).length > 1;
+  const curProfile = () => profileById(S.profileId);
+
+  function saveCache() { lsSet(K('cache'), S.data); }
+  function loadCache() {
+    const c = lsGet(K('cache'), null);
+    S.news = lsGet(K('news'), S.news);
+    if (!c) return false;
+    S.data = Object.assign(S.data, c);
+    return true;
+  }
+
+  // Fila de alterações feitas sem internet
+  const getQueue = () => lsGet(K('queue'), { batches: [], ratings: [] });
+  const setQueue = (qd) => lsSet(K('queue'), qd);
+  const queueSize = () => { const qd = getQueue(); return qd.batches.reduce((n, b) => n + b.ops.length, 0) + qd.ratings.length; };
+
+  function summaryFor(op) {
+    const t = op.title || (op.movie && op.movie.title) || 'filme';
+    if (op.type === 'add') return `➕ Adicionar «${t}» a ${op.status === 'visto' ? 'Vistos' : 'Quero ver'}`;
+    if (op.type === 'status') return op.status === 'visto' ? `✅ Marcar «${t}» como visto` : `↩️ Pôr «${t}» de volta em Quero ver`;
+    return `🗑️ Remover «${t}»`;
+  }
+  function queueOp(pid, op) {
+    const qd = getQueue();
+    let b = qd.batches.find((x) => x.profile_id === pid);
+    if (!b) { b = { profile_id: pid, batch_id: crypto.randomUUID(), made_at: op.at, ops: [] }; qd.batches.push(b); }
+    const addIdx = b.ops.findIndex((o) => o.type === 'add' && o.tmdb_id === op.tmdb_id);
+    if (addIdx >= 0 && op.type === 'remove') {
+      b.ops = b.ops.filter((o) => o.tmdb_id !== op.tmdb_id);          // adicionou e removeu offline → anula
+    } else if (addIdx >= 0 && op.type === 'status') {
+      b.ops[addIdx].status = op.status; b.ops[addIdx].summary = summaryFor(b.ops[addIdx]);
+    } else {
+      b.ops = b.ops.filter((o) => !(o.tmdb_id === op.tmdb_id && o.type === 'status' && op.type !== 'add'));
+      b.ops.push(op);
+    }
+    qd.batches = qd.batches.filter((x) => x.ops.length);
+    setQueue(qd);
+  }
+
+  // Filmes de um perfil = servidor + alterações offline ainda por enviar
+  function viewMovies(pid) {
+    const map = new Map();
+    for (const m of D().movies) if (m.profile_id === pid) map.set(m.tmdb_id, { ...m });
+    for (const b of getQueue().batches) if (b.profile_id === pid) for (const op of b.ops) {
+      const cur = map.get(op.tmdb_id);
+      if (op.type === 'add' && !cur) {
+        map.set(op.tmdb_id, { ...op.movie, id: `local-${op.tmdb_id}`, tmdb_id: op.tmdb_id, profile_id: pid,
+          status: op.status, added_by: S.uid, added_at: op.at, pending: 'add' });
+      } else if (op.type === 'status' && cur) { cur.status = op.status; cur.pending = cur.pending || 'status'; }
+      else if (op.type === 'remove' && cur) cur.pending = 'remove';
+    }
+    return [...map.values()];
+  }
+  const findInProfile = (tmdbId, pid = S.profileId) => viewMovies(pid).find((m) => m.tmdb_id === tmdbId);
+
+  function ratingsFor(m) {
+    const list = D().ratings.filter((r) => r.movie_id === m.id).map((r) => ({ ...r }));
+    const qr = getQueue().ratings.find((r) => r.profile_id === m.profile_id && r.tmdb_id === m.tmdb_id);
+    if (qr) {
+      const mine = list.find((r) => r.user_id === S.uid);
+      if (mine) Object.assign(mine, { stars: qr.stars, note: qr.note, pending: true });
+      else list.push({ user_id: S.uid, stars: qr.stars, note: qr.note, pending: true });
+    }
+    return list;
+  }
+
+  function cleanMovie(m) {
+    const s = (x, n) => (typeof x === 'string' ? x.slice(0, n) : null);
+    return {
+      title: s(m.title, 300) || s(m.original_title, 300) || 'Sem título',
+      original_title: s(m.original_title, 300),
+      overview: s(m.overview, 5000),
+      genres: Array.isArray(m.genres) ? m.genres.filter((g) => typeof g === 'string').slice(0, 10) : [],
+      poster_path: m.poster_path && SAFE_PATH.test(m.poster_path) ? m.poster_path : null,
+      backdrop_path: m.backdrop_path && SAFE_PATH.test(m.backdrop_path) ? m.backdrop_path : null,
+      release_date: /^\d{4}-\d{2}-\d{2}$/.test(m.release_date || '') ? m.release_date : null,
+      runtime: Number.isInteger(m.runtime) ? m.runtime : null,
+      vote_average: typeof m.vote_average === 'number' ? Math.min(10, Math.round(m.vote_average * 10) / 10) : null,
+    };
+  }
+
+  /* ------------------------- alterações (online/offline) ------------------------- */
+  async function doOp(pid, op) {
+    if (!pid) { toast('Cria ou escolhe uma lista primeiro.', 'warn'); return false; }
+    op.at = new Date().toISOString();
+    op.summary = summaryFor(op);
+    if (online()) {
+      try { await onlineOp(pid, op); await loadAll(); return true; }
+      catch (e) { if (!isNetErr(e)) { toast(e.message, 'err'); return false; } }
+    }
+    queueOp(pid, op);
+    toast(isShared(pid)
+      ? '📴 Sem internet: guardado. Quando voltares a estar online, vai a votação.'
+      : '📴 Sem internet: guardado. Sincroniza sozinho quando voltares a estar online.', 'warn', 5000);
+    render();
+    return true;
+  }
+  async function onlineOp(pid, op) {
+    if (op.type === 'add') {
+      const { error } = await sb.from('movies').insert({
+        profile_id: pid, tmdb_id: op.tmdb_id, status: op.status,
+        watched_at: op.status === 'visto' ? op.at : null, ...cleanMovie(op.movie),
+      });
+      if (error) throw new Error(error.code === '23505' ? 'Esse filme já está nesta lista.' : error.message);
+    } else if (op.type === 'status') {
+      await q(sb.from('movies').update({ status: op.status, watched_at: op.status === 'visto' ? op.at : null })
+        .eq('profile_id', pid).eq('tmdb_id', op.tmdb_id));
+    } else if (op.type === 'remove') {
+      await q(sb.from('movies').delete().eq('profile_id', pid).eq('tmdb_id', op.tmdb_id));
+    }
+  }
+  const addMovie = (item, status) => doOp(S.profileId, { type: 'add', tmdb_id: item.id ?? item.tmdb_id, status, title: item.title, movie: cleanMovie(item) });
+  const setStatus = (m, status) => doOp(m.profile_id, { type: 'status', tmdb_id: m.tmdb_id, status, title: m.title });
+  const removeMovie = (m) => doOp(m.profile_id, { type: 'remove', tmdb_id: m.tmdb_id, title: m.title });
+
+  async function saveRating(m, stars, note) {
+    note = (note || '').slice(0, 2000);
+    if (online() && typeof m.id === 'number') {
+      try {
+        await q(sb.from('ratings').upsert({ movie_id: m.id, user_id: S.uid, stars: stars || null, note: note || null, updated_at: new Date().toISOString() }));
+        await loadAll(); toast('⭐ Avaliação guardada'); return;
+      } catch (e) { if (!isNetErr(e)) { toast(e.message, 'err'); return; } }
+    }
+    const qd = getQueue();
+    qd.ratings = qd.ratings.filter((r) => !(r.profile_id === m.profile_id && r.tmdb_id === m.tmdb_id));
+    qd.ratings.push({ profile_id: m.profile_id, tmdb_id: m.tmdb_id, stars: stars || null, note: note || null, at: new Date().toISOString() });
+    setQueue(qd);
+    toast('📴 Avaliação guardada — sincroniza quando estiveres online', 'warn');
+    render();
+  }
+
+  // Enviar o que foi feito offline
+  async function flushQueue() {
+    if (S.flushing || !online() || !queueSize()) return;
+    S.flushing = true;
+    let proposed = 0, applied = 0;
+    try {
+      for (const b of getQueue().batches) {
+        const sentCount = b.ops.length;
+        try {
+          const res = await rpc('submit_offline_changes', { p_profile: b.profile_id, p_batch: b.batch_id, p_made_at: b.made_at, p_ops: b.ops });
+          if (res === 'applied') applied += sentCount; else proposed += sentCount;
+          dropSent(b.batch_id, sentCount);
+        } catch (e) {
+          if (isNetErr(e)) throw e;
+          toast(`Não foi possível enviar alterações offline: ${e.message}`, 'err', 6000);
+          dropSent(b.batch_id, sentCount);
+        }
+      }
+      if (proposed || applied) await loadAll();
+      const qd = getQueue();
+      const keep = [];
+      for (const r of qd.ratings) {
+        const m = D().movies.find((x) => x.profile_id === r.profile_id && x.tmdb_id === r.tmdb_id);
+        if (m) {
+          try { await q(sb.from('ratings').upsert({ movie_id: m.id, user_id: S.uid, stars: r.stars, note: r.note, updated_at: r.at })); applied++; }
+          catch (e) { if (isNetErr(e)) { keep.push(r); } }
+        } else if (Date.now() - Date.parse(r.at) < 30 * 864e5) keep.push(r);   // o filme ainda está em votação
+      }
+      const qd2 = getQueue(); qd2.ratings = keep; setQueue(qd2);
+      if (proposed) toast(`🗳️ ${plural(proposed, 'alteração feita offline foi enviada', 'alterações feitas offline foram enviadas')} para votação`, 'ok', 5000);
+      else if (applied) toast(`✅ ${plural(applied, 'alteração offline sincronizada', 'alterações offline sincronizadas')}`);
+      await loadAll();
+    } catch (e) {
+      if (!isNetErr(e)) toast(e.message, 'err');
+    } finally { S.flushing = false; render(); }
+  }
+  function dropSent(batchId, count) {
+    const qd = getQueue();
+    const b = qd.batches.find((x) => x.batch_id === batchId);
+    if (b) {
+      b.ops = b.ops.slice(count);
+      if (b.ops.length) { b.batch_id = crypto.randomUUID(); b.made_at = b.ops[0].at; }   // feitas durante o envio
+    }
+    qd.batches = qd.batches.filter((x) => x.ops.length);
+    setQueue(qd);
+  }
+
+  async function loadAll() {
+    if (!online() || !S.uid) return;
+    const acc = await rpc('my_access');
+    if (!acc.member) { showNotMember(); return; }
+    if (!acc.mfa_ok) { showMfa(acc); return; }
+    const [members, profiles, pm, movies, ratings, proposals, votes] = await Promise.all([
+      q(sb.from('members').select('user_id,display_name')),
+      q(sb.from('profiles').select('*').order('created_at')),
+      q(sb.from('profile_members').select('profile_id,user_id')),
+      q(sb.from('movies').select('*').order('added_at', { ascending: false })),
+      q(sb.from('ratings').select('*')),
+      q(sb.from('proposals').select('*').order('made_at', { ascending: false }).limit(300)),
+      q(sb.from('proposal_votes').select('*')),
+    ]);
+    S.data = { members, profiles, pm, movies, ratings, proposals, votes };
+    saveCache();
+    render();
+  }
+  function scheduleReload() {
+    clearTimeout(S.reloadTimer);
+    S.reloadTimer = setTimeout(() => loadAll().catch((e) => { if (!isNetErr(e)) console.warn(e); }), 400);
+  }
+  function subscribeRealtime() {
+    if (S.channel) sb.removeChannel(S.channel);
+    S.channel = sb.channel('filmes-sync');
+    for (const t of ['members', 'profiles', 'profile_members', 'movies', 'ratings', 'proposals', 'proposal_votes']) {
+      S.channel.on('postgres_changes', { event: '*', schema: 'public', table: t }, scheduleReload);
+    }
+    S.channel.subscribe();
+  }
+  async function syncNow(first = false) {
+    try {
+      await flushQueue();
+      await loadAll();
+      if (first) await checkOnboarding();
+      loadNews();
+    } catch (e) { if (!isNetErr(e)) toast(e.message, 'err'); }
+  }
+
+  /* -------------------------------- novidades -------------------------------- */
+  async function loadNews(force = false) {
+    if (!online()) return;
+    if (!force && S.news.now_playing.length && Date.now() - (S.news.at || 0) < 3 * 3600e3) return;
+    try {
+      const [a, b] = await Promise.all([callFn('tmdb', { action: 'list', kind: 'now_playing' }), callFn('tmdb', { action: 'list', kind: 'upcoming' })]);
+      S.news = { now_playing: a.results || [], upcoming: b.results || [], at: Date.now() };
+      lsSet(K('news'), S.news);
+      if (lsGet(K('seen'), null) === null) lsSet(K('seen'), [...S.news.now_playing, ...S.news.upcoming].map((x) => x.id));
+      render();
+      if (force) toast('🆕 Novidades atualizadas');
+    } catch (e) { if (!isNetErr(e)) toast(`Novidades: ${e.message}`, 'warn'); }
+  }
+  function unseenNewsCount() {
+    const seen = new Set(lsGet(K('seen'), []));
+    return new Set([...S.news.now_playing, ...S.news.upcoming].map((x) => x.id).filter((id) => !seen.has(id))).size;
+  }
+  function markNewsSeenSoon() {
+    clearTimeout(S.seenTimer);
+    S.seenTimer = setTimeout(() => {
+      if (S.tab !== 'novidades') return;
+      const seen = new Set(lsGet(K('seen'), []));
+      [...S.news.now_playing, ...S.news.upcoming].forEach((x) => seen.add(x.id));
+      lsSet(K('seen'), [...seen].slice(-3000));
+      renderNav();
+    }, 4000);
+  }
+  const pendingVotesCount = () => D().proposals.filter((p) => p.status === 'pending' && !D().votes.some((v) => v.proposal_id === p.id && v.user_id === S.uid)).length;
+
+  /* ----------------------------- ecrãs de entrada ----------------------------- */
+  function authScreen(...kids) {
+    fill($('#app'), h('div', { class: 'auth' }, h('div', { class: 'auth-card' }, h('div', { class: 'brand big' }, '🎬 Filmes'), ...kids)));
+  }
+  function showLogin(msg) {
+    const email = h('input', { type: 'text', placeholder: 'Utilizador ou email', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', required: true });
+    const pass = h('input', { type: 'password', placeholder: 'Password', autocomplete: 'current-password', required: true });
+    const btn = h('button', { class: 'btn full', type: 'submit' }, 'Entrar');
+    const err = h('p', { class: 'err' }, msg || '');
+    authScreen(
+      h('form', { class: 'stack', onsubmit: async (e) => {
+        e.preventDefault(); btn.disabled = true; err.textContent = '';
+        const { data, error } = await sb.auth.signInWithPassword({ email: toLoginEmail(email.value), password: pass.value });
+        btn.disabled = false;
+        if (error) {
+          err.textContent = isNetErr(error) ? 'Sem ligação à internet.' : /invalid/i.test(error.message) ? 'Utilizador ou password errados.' : error.message;
+          return;
+        }
+        afterLogin(data.session);
+      } }, email, pass, btn, err),
+      h('p', { class: 'muted small center' }, '🔒 Só quem foi convidado consegue entrar.'));
+    email.focus();
+  }
+  function showNotMember() {
+    authScreen(h('p', null, 'Esta conta ainda não tem acesso à app.'),
+      h('p', { class: 'muted small' }, 'Quem gere a app tem de correr o passo "dar acesso às contas" no Supabase.'),
+      h('button', { class: 'btn ghost full', onclick: logout }, 'Sair'));
+  }
+  async function showMfa(acc = {}) {
+    let totps = [];
+    try { const { data } = await sb.auth.mfa.listFactors(); totps = (data && data.totp) || []; } catch { /* sem fatores */ }
+    const canEmail = !!acc.mfa_email && hasRealEmail(S.email);
+    let mode = totps.length ? 'totp' : 'email';
+    const err = h('p', { class: 'err' });
+    const info = h('p', { class: 'muted' });
+    const code = h('input', { class: 'code-input', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: '6', placeholder: '000000', 'aria-label': 'Código de 6 dígitos' });
+    const go = h('button', { class: 'btn full', type: 'submit' }, 'Confirmar');
+    const sendBtn = h('button', { class: 'btn ghost full', type: 'button', onclick: sendEmail }, '📧 Enviar código para o email');
+    const switchBtn = h('button', { class: 'link', type: 'button', onclick: () => { mode = mode === 'totp' ? 'email' : 'totp'; draw(); } });
+    function draw() {
+      err.textContent = '';
+      if (mode === 'totp') {
+        info.textContent = '📱 Abre a app autenticadora e escreve o código de 6 dígitos de «Filmes».';
+        sendBtn.hidden = true; switchBtn.textContent = 'Prefiro receber um código por email';
+      } else {
+        info.textContent = '📧 Carrega no botão para receberes um código no teu email (vê também o spam).';
+        sendBtn.hidden = false; switchBtn.textContent = 'Usar a app autenticadora';
+      }
+      switchBtn.hidden = !(totps.length && canEmail);
+    }
+    async function sendEmail() {
+      sendBtn.disabled = true; err.textContent = '';
+      try {
+        const r = await callFn('email-code', { action: 'send' });
+        info.textContent = `📧 Enviámos um código para ${r.to}. Expira em 10 minutos — vê também o spam.`;
+        code.focus();
+        let s = 60;
+        const t = setInterval(() => { s--; sendBtn.textContent = `Reenviar (${s}s)`; if (s <= 0) { clearInterval(t); sendBtn.disabled = false; sendBtn.textContent = '📧 Reenviar código'; } }, 1000);
+      } catch (e) { err.textContent = e.message; sendBtn.disabled = false; }
+    }
+    async function submit(e) {
+      e.preventDefault();
+      const c = code.value.replace(/\s/g, '');
+      if (!/^\d{6}$/.test(c)) { err.textContent = 'O código tem 6 dígitos.'; return; }
+      go.disabled = true; err.textContent = '';
+      try {
+        if (mode === 'totp') {
+          let ok = false;
+          for (const f of totps) { const { error } = await sb.auth.mfa.challengeAndVerify({ factorId: f.id, code: c }); if (!error) { ok = true; break; } }
+          if (!ok) throw new Error('Código errado. Confirma que a hora do telemóvel está certa e tenta de novo.');
+        } else {
+          await callFn('email-code', { action: 'verify', code: c });
+        }
+        const { data } = await sb.auth.getSession();
+        afterLogin(data.session);
+      } catch (e2) { err.textContent = e2.message; go.disabled = false; }
+    }
+    authScreen(h('h2', { class: 'center' }, '🔐 Verificação em 2 passos'), info,
+      h('form', { class: 'stack', onsubmit: submit }, sendBtn, code, go, err), switchBtn,
+      h('button', { class: 'link muted', type: 'button', onclick: logout }, 'Sair'));
+    draw();
+    code.focus();
+  }
+
+  async function afterLogin(session) {
+    if (!session) return showLogin();
+    S.uid = session.user.id; S.email = session.user.email;
+    if (!online()) { if (loadCache()) return enterApp(); return authScreen(h('p', null, '📴 Sem internet. Liga-te uma primeira vez para carregar os teus filmes.')); }
+    let acc;
+    try { acc = await rpc('my_access'); }
+    catch (e) {
+      if (isNetErr(e) && loadCache()) return enterApp();
+      if (/jwt|token|session/i.test(e.message)) { await sb.auth.signOut({ scope: 'local' }); return showLogin('A sessão expirou. Entra outra vez.'); }
+      return showLogin(e.message);
+    }
+    if (!acc.member) return showNotMember();
+    if (!acc.mfa_ok) return showMfa(acc);
+    enterApp();
+  }
+
+  async function logout() {
+    const n = S.uid ? queueSize() : 0;
+    if (n && !(await confirmBox(`Tens ${plural(n, 'alteração offline', 'alterações offline')} por enviar. Se saíres agora, perdem-se. Sair mesmo assim?`, 'Sair', true))) return;
+    try { await sb.auth.signOut({ scope: 'local' }); } catch { /* offline */ }
+    if (S.uid) for (const k of ['cache', 'queue', 'news', 'seen', 'profile']) localStorage.removeItem(K(k));
+    location.reload();
+  }
+
+  /* ---------------------------------- app ---------------------------------- */
+  const TABS = [
+    ['quero_ver', '🍿', 'Quero ver'], ['visto', '✅', 'Vistos'], ['novidades', '🆕', 'Novidades'],
+    ['pesquisar', '🔍', 'Pesquisar'], ['votacoes', '🗳️', 'Votações'], ['definicoes', '⚙️', 'Definições'],
+  ];
+  function enterApp() {
+    fill($('#app'), h('div', { id: 'shell' },
+      h('header', { class: 'top' },
+        h('div', { class: 'brand' }, '🎬 Filmes'),
+        h('div', { id: 'profiles', class: 'profiles' }),
+        h('span', { id: 'net', class: 'net' })),
+      h('div', { id: 'banner' }),
+      h('nav', { id: 'tabs', class: 'tabs' }),
+      h('main', { id: 'view' })));
+    loadCache();
+    S.profileId = lsGet(K('profile'), null);
+    S.views = {};
+    render('nav');
+    if (online()) syncNow(true);
+    if (S.started) return;
+    S.started = true;
+    subscribeRealtime();
+    window.addEventListener('online', () => { toast('🌐 De volta online — a sincronizar…'); render(); subscribeRealtime(); syncNow(); });
+    window.addEventListener('offline', () => { toast('📴 Sem internet. Podes continuar a mexer — fica tudo guardado.', 'warn', 5000); render(); });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && online()) syncNow(); });
+    setInterval(() => { if (document.visibilityState === 'visible' && online()) flushQueue(); }, 30000);
+  }
+  async function checkOnboarding() {
+    const me = D().members.find((m) => m.user_id === S.uid);
+    if (me && !me.display_name) await askName();
+    if (!D().profiles.length) profileDialog(null, true);
+  }
+  function askName() {
+    return new Promise((resolve) => {
+      const input = h('input', { maxlength: '40', placeholder: 'O teu nome', autocomplete: 'given-name' });
+      const close = modal('👋 Bem-vindo! Como te chamas?', h('form', { class: 'stack', onsubmit: async (e) => {
+        e.preventDefault();
+        const n = input.value.trim(); if (!n) return;
+        try { await q(sb.from('members').update({ display_name: n }).eq('user_id', S.uid)); close(); await loadAll(); }
+        catch (e2) { toast(e2.message, 'err'); }
+      } }, h('p', { class: 'muted' }, 'É assim que a outra pessoa te vê na app.'), input, h('button', { class: 'btn', type: 'submit' }, 'Guardar')),
+      { onClose: resolve });
+      input.focus();
+    });
+  }
+
+  function render(kind = 'data') {
+    if (!$('#shell')) return;
+    if (!profileById(S.profileId)) S.profileId = (D().profiles[0] || {}).id || null;
+    const cur = curProfile();
+    document.documentElement.style.setProperty('--accent', (cur && cur.color) || '#e50914');
+    renderHeader(); renderNav(); renderBanner();
+    const v = getView(S.tab);
+    const main = $('#view');
+    if (main.firstChild !== v.root) { fill(main, v.root); kind = 'nav'; }
+    if (kind === 'nav' || !v.static) v.update();
+  }
+  function getView(tab) {
+    if (!S.views[tab]) {
+      S.views[tab] = tab === 'quero_ver' || tab === 'visto' ? listView(tab)
+        : tab === 'novidades' ? newsView() : tab === 'pesquisar' ? searchView()
+        : tab === 'votacoes' ? votesView() : settingsView();
+    }
+    return S.views[tab];
+  }
+  function renderHeader() {
+    const cur = curProfile();
+    fill($('#profiles'), 
+      ...D().profiles.map((p) => h('button', {
+        class: `chip ${p.id === S.profileId ? 'on' : ''}`, style: { '--c': p.color },
+        title: isShared(p.id) ? 'Lista partilhada' : 'Lista privada',
+        onclick: () => { S.profileId = p.id; lsSet(K('profile'), p.id); render('nav'); },
+      }, h('span', null, p.emoji), ` ${p.name}`, isShared(p.id) ? h('span', { class: 'shared' }, ' 👥') : null)),
+      h('button', { class: 'chip add', onclick: () => profileDialog(null) }, '＋ Lista'),
+      cur ? h('button', { class: 'icon-btn', title: 'Editar esta lista', 'aria-label': 'Editar esta lista', onclick: () => profileDialog(cur) }, '✏️') : null);
+    const net = $('#net');
+    net.textContent = online() ? '🟢' : '📴';
+    net.title = online() ? 'Online — sincronizado' : 'Offline';
+  }
+  function renderNav() {
+    const nav = $('#tabs'); if (!nav) return;
+    const badges = { votacoes: pendingVotesCount(), novidades: unseenNewsCount() };
+    fill(nav, ...TABS.map(([id, ic, label]) => h('button', {
+      class: `tab ${S.tab === id ? 'on' : ''}`,
+      onclick: () => { S.tab = id; render('nav'); window.scrollTo(0, 0); },
+    }, h('span', { class: 'ti' }, ic), h('span', { class: 'tl' }, label),
+    badges[id] ? h('span', { class: 'tb' }, badges[id] > 99 ? '99+' : badges[id]) : null)));
+  }
+  function renderBanner() {
+    const n = queueSize();
+    const b = $('#banner');
+    if (!online()) fill(b, h('div', { class: 'banner off' }, `📴 Estás offline. ${n ? `${plural(n, 'alteração guardada', 'alterações guardadas')} — ` : ''}em listas partilhadas, o que fizeres agora vai a votação.`));
+    else if (n) fill(b, h('div', { class: 'banner' }, `⏳ A enviar ${plural(n, 'alteração offline', 'alterações offline')}…`));
+    else fill(b, );
+  }
+
+  /* --------------------------------- cartões --------------------------------- */
+  function posterEl(path, title) {
+    const src = imgUrl(path);
+    return src ? h('img', { class: 'poster', src, alt: '', loading: 'lazy' })
+      : h('div', { class: 'poster none' }, h('span', null, '🎬'), h('small', null, title || ''));
+  }
+  function starsText(n) { return n ? '★'.repeat(n) + '☆'.repeat(5 - n) : ''; }
+  function movieCard(m) {
+    const rs = ratingsFor(m).filter((r) => r.stars);
+    const open = () => openDetails(m.tmdb_id, m);
+    return h('article', { class: `card ${m.pending ? 'pending' : ''} ${m.pending === 'remove' ? 'removing' : ''}`, tabindex: '0', onclick: open, onkeydown: (e) => { if (e.key === 'Enter') open(); } },
+      posterEl(m.poster_path, m.title),
+      m.pending ? h('span', { class: 'badge pend' }, m.pending === 'remove' ? '⏳ remoção pendente' : '⏳ pendente') : null,
+      h('div', { class: 'card-body' },
+        h('h3', null, m.title),
+        h('div', { class: 'meta' }, [year(m.release_date), m.vote_average ? `★ ${m.vote_average}` : ''].filter(Boolean).join(' · ')),
+        h('div', { class: 'genres' }, (m.genres || []).slice(0, 3).map((g) => h('span', { class: 'g' }, g))),
+        h('div', { class: 'by' }, `${isShared(m.profile_id) ? `por ${memberName(m.added_by)}` : ''}`),
+        rs.length ? h('div', { class: 'stars-mini' }, rs.map((r) => h('span', null, `${memberName(r.user_id).slice(0, 10)} ${starsText(r.stars)}`))) : null));
+  }
+  function tmdbCard(it, { isNew = false } = {}) {
+    const inList = S.profileId ? findInProfile(it.id) : null;
+    const open = () => openDetails(it.id, null, it);
+    const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
+    return h('article', { class: 'card', tabindex: '0', onclick: open, onkeydown: (e) => { if (e.key === 'Enter') open(); } },
+      posterEl(it.poster_path, it.title),
+      isNew ? h('span', { class: 'badge new' }, 'NOVO') : null,
+      h('div', { class: 'card-body' },
+        h('h3', null, it.title),
+        h('div', { class: 'meta' }, [it.release_date ? fmtDay(it.release_date) : '', it.vote_average ? `★ ${it.vote_average}` : ''].filter(Boolean).join(' · ')),
+        h('div', { class: 'genres' }, (it.genres || []).slice(0, 3).map((g) => h('span', { class: 'g' }, g))),
+        h('div', { class: 'card-actions' }, inList
+          ? h('span', { class: 'in-list' }, inList.status === 'visto' ? '✅ Já visto' : '🍿 Na lista')
+          : [h('button', { class: 'btn small', onclick: stop(() => addMovie(it, 'quero_ver')) }, '＋ Quero ver'),
+             h('button', { class: 'btn small ghost', onclick: stop(() => addMovie(it, 'visto')) }, '✓ Já vi')])));
+  }
+
+  /* -------------------------------- detalhes -------------------------------- */
+  async function openDetails(tmdbId, stored, item) {
+    const body = h('div', { class: 'details' });
+    let full = S.details.get(tmdbId) || null;
+    const draw = () => {
+      const base = findInProfile(tmdbId) || stored || item || {};
+      fill(body, ...detailsContent(tmdbId, { ...base, ...(full || {}), _full: !!full }, draw, () => close()));
+    };
+    const close = modal((stored || item || {}).title || 'Filme', body, { wide: true });
+    draw();
+    if (!full && online()) {
+      try {
+        full = await callFn('tmdb', { action: 'details', id: tmdbId });
+        S.details.set(tmdbId, full);
+        if (body.isConnected) draw();
+        fillMissing(tmdbId, full);
+      } catch (e) { if (!isNetErr(e) && body.isConnected) toast(`Detalhes: ${e.message}`, 'warn'); }
+    }
+  }
+  async function fillMissing(tmdbId, d) {
+    const m = D().movies.find((x) => x.profile_id === S.profileId && x.tmdb_id === tmdbId);
+    if (!m) return;
+    const patch = {};
+    if (!m.overview && d.overview) patch.overview = d.overview.slice(0, 5000);
+    if (!m.runtime && d.runtime) patch.runtime = d.runtime;
+    if ((!m.genres || !m.genres.length) && d.genres && d.genres.length) patch.genres = d.genres.slice(0, 10);
+    if (Object.keys(patch).length) { try { await q(sb.from('movies').update(patch).eq('id', m.id)); } catch { /* não é grave */ } }
+  }
+  function detailsContent(tmdbId, d, redraw, close) {
+    const inList = S.profileId ? findInProfile(tmdbId) : null;
+    const back = imgUrl(d.backdrop_path, 'w780');
+    const parts = [];
+    parts.push(h('div', { class: 'd-hero' },
+      back ? h('img', { class: 'd-back', src: back, alt: '' }) : null,
+      h('div', { class: 'd-top' },
+        posterEl(d.poster_path, d.title),
+        h('div', { class: 'd-info' },
+          h('h2', null, d.title),
+          d.original_title && d.original_title !== d.title ? h('div', { class: 'muted small' }, d.original_title) : null,
+          h('div', { class: 'meta' }, [d.release_date ? fmtDay(d.release_date) : '', fmtRuntime(d.runtime), d.vote_average ? `★ ${d.vote_average} (TMDB)` : ''].filter(Boolean).join(' · ')),
+          d.tagline ? h('p', { class: 'tagline' }, `“${d.tagline}”`) : null,
+          h('div', { class: 'genres' }, (d.genres || []).map((g) => h('span', { class: 'g' }, g)))))));
+    parts.push(h('p', { class: 'overview' }, d.overview || (d._full || !online() ? 'Sem descrição.' : 'A carregar descrição…')));
+    if (d.overview_lang === 'en') parts.push(h('p', { class: 'muted small' }, '(Não há descrição em português — esta está em inglês.)'));
+
+    // ações
+    if (!S.profileId) parts.push(h('p', { class: 'muted' }, 'Cria uma lista para guardares filmes.'));
+    else if (inList) {
+      parts.push(h('div', { class: 'row wrap' },
+        h('span', { class: 'pill' }, `${curProfile().emoji} ${curProfile().name}: ${inList.status === 'visto' ? '✅ Visto' : '🍿 Quero ver'}`),
+        inList.pending ? h('span', { class: 'pill warn' }, '⏳ alteração offline pendente') : null,
+        inList.status === 'visto'
+          ? h('button', { class: 'btn ghost', onclick: async () => { await setStatus(inList, 'quero_ver'); redraw(); } }, '↩️ Voltar a Quero ver')
+          : h('button', { class: 'btn', onclick: async () => { await setStatus(inList, 'visto'); redraw(); } }, '✅ Marcar como visto'),
+        h('button', { class: 'btn danger ghost', onclick: async () => {
+          if (!(await confirmBox(`Remover «${inList.title}» de «${curProfile().name}»?`, 'Remover', true))) return;
+          await removeMovie(inList); close();
+        } }, '🗑️ Remover')));
+      parts.push(ratingBox(inList, redraw));
+    } else {
+      parts.push(h('div', { class: 'row wrap' },
+        h('button', { class: 'btn', onclick: async () => { await addMovie(d.id ? d : { ...d, id: tmdbId }, 'quero_ver'); redraw(); } }, `＋ Quero ver em ${curProfile().name}`),
+        h('button', { class: 'btn ghost', onclick: async () => { await addMovie(d.id ? d : { ...d, id: tmdbId }, 'visto'); redraw(); } }, '✓ Já vi')));
+    }
+
+    // onde ver
+    if (d.providers) {
+      const grp = (label, list) => (list && list.length ? h('div', { class: 'prov-grp' }, h('div', { class: 'muted small' }, label),
+        h('div', { class: 'prov' }, list.map((p) => h('span', { class: 'prov-item', title: p.name },
+          imgUrl(p.logo, 'w92') ? h('img', { src: imgUrl(p.logo, 'w92'), alt: '' }) : null, p.name)))) : null);
+      const any = ['flatrate', 'rent', 'buy'].some((k) => (d.providers[k] || []).length);
+      parts.push(h('div', { class: 'section' }, h('h3', null, '📺 Onde ver em Portugal'),
+        any ? [grp('Streaming', d.providers.flatrate), grp('Alugar', d.providers.rent), grp('Comprar', d.providers.buy)] : h('p', { class: 'muted' }, 'Ainda não está disponível em plataformas em Portugal.'),
+        d.providers.link ? h('a', { href: d.providers.link, target: '_blank', rel: 'noopener noreferrer' }, 'Ver todas as opções ↗') : null,
+        h('div', { class: 'muted tiny' }, 'Dados de streaming: JustWatch')));
+    } else if (d._full) {
+      parts.push(h('div', { class: 'section' }, h('h3', null, '📺 Onde ver em Portugal'), h('p', { class: 'muted' }, 'Sem informação para Portugal.')));
+    }
+    const links = [];
+    if (d.trailer && /^[A-Za-z0-9_-]{6,20}$/.test(d.trailer)) links.push(h('a', { class: 'btn ghost', href: `https://www.youtube.com/watch?v=${d.trailer}`, target: '_blank', rel: 'noopener noreferrer' }, '▶️ Trailer'));
+    links.push(h('a', { class: 'btn ghost', href: `https://www.themoviedb.org/movie/${Number(tmdbId)}`, target: '_blank', rel: 'noopener noreferrer' }, 'TMDB ↗'));
+    parts.push(h('div', { class: 'row wrap' }, links));
+    return parts;
+  }
+  function ratingBox(m, redraw) {
+    const all = ratingsFor(m);
+    const mine = all.find((r) => r.user_id === S.uid) || {};
+    let stars = mine.stars || 0;
+    const starBtns = h('div', { class: 'stars', role: 'radiogroup', 'aria-label': 'A minha avaliação' });
+    const drawStars = () => fill(starBtns, ...[1, 2, 3, 4, 5].map((n) => h('button', {
+      type: 'button', class: `star ${n <= stars ? 'on' : ''}`, 'aria-label': `${n} estrelas`,
+      onclick: () => { stars = stars === n ? 0 : n; drawStars(); },
+    }, '★')));
+    drawStars();
+    const note = h('textarea', { rows: '2', maxlength: '2000', placeholder: 'Nota pessoal (opcional)…' });
+    note.value = mine.note || '';
+    const others = all.filter((r) => r.user_id !== S.uid && (r.stars || r.note));
+    return h('div', { class: 'section' },
+      h('h3', null, '⭐ A minha avaliação'), starBtns, note,
+      h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: async () => { await saveRating(m, stars, note.value.trim()); redraw(); } }, 'Guardar avaliação'),
+        mine.pending ? h('span', { class: 'muted small' }, '⏳ por sincronizar') : null),
+      others.length ? h('div', { class: 'others' }, others.map((r) => h('div', { class: 'other' },
+        h('strong', null, memberName(r.user_id)), ' ', h('span', { class: 'gold' }, starsText(r.stars)), r.note ? h('div', { class: 'muted' }, r.note) : null))) : null);
+  }
+  function randomPick(list) {
+    const pool = list.filter((m) => m.pending !== 'remove');
+    if (!pool.length) return toast('Não há filmes para escolher.', 'warn');
+    let last = null;
+    const body = h('div', { class: 'random' });
+    const spin = () => {
+      let m; do { m = pool[Math.floor(Math.random() * pool.length)]; } while (pool.length > 1 && m === last);
+      last = m;
+      fill(body, 
+        h('div', { class: 'random-poster' }, posterEl(m.poster_path, m.title)),
+        h('h2', null, m.title),
+        h('div', { class: 'meta' }, [year(m.release_date), fmtRuntime(m.runtime)].filter(Boolean).join(' · ')),
+        h('div', { class: 'genres center' }, (m.genres || []).map((g) => h('span', { class: 'g' }, g))),
+        h('div', { class: 'row center' },
+          h('button', { class: 'btn ghost', onclick: spin }, '🎲 Outro'),
+          h('button', { class: 'btn', onclick: () => { close(); openDetails(m.tmdb_id, m); } }, 'Ver detalhes')));
+    };
+    const close = modal('🎲 Hoje vamos ver…', body);
+    spin();
+  }
+
+  /* ---------------------------------- vistas ---------------------------------- */
+  function noProfileBox() {
+    return h('div', { class: 'empty' }, h('p', null, 'Ainda não tens nenhuma lista.'), h('button', { class: 'btn', onclick: () => profileDialog(null) }, '＋ Criar lista'));
+  }
+  function listView(status) {
+    const text = h('input', { type: 'search', placeholder: '🔎 Filtrar…', 'aria-label': 'Filtrar', oninput: () => v.update() });
+    const genre = h('select', { 'aria-label': 'Género', onchange: () => v.update() });
+    const sort = h('select', { 'aria-label': 'Ordenar', onchange: () => v.update() },
+      [['added', 'Mais recentes'], ['title', 'Título A-Z'], ['year', 'Ano'], ['score', 'Nota TMDB'], ['mine', 'A minha nota']].map(([val, l]) => h('option', { value: val }, l)));
+    const random = status === 'quero_ver' ? h('button', { class: 'btn', onclick: () => randomPick(filtered()) }, '🎲 Escolher por nós') : null;
+    const count = h('span', { class: 'muted small' });
+    const grid = h('div', { class: 'grid' });
+    const toolbar = h('div', { class: 'toolbar' }, text, genre, sort, random, count);
+    const root = h('section', { class: 'view' }, toolbar, grid);
+    function filtered() {
+      if (!S.profileId) return [];
+      const t = text.value.trim().toLowerCase();
+      const g = genre.value;
+      const list = viewMovies(S.profileId).filter((m) => m.status === status
+        && (!t || `${m.title} ${m.original_title || ''}`.toLowerCase().includes(t))
+        && (!g || (m.genres || []).includes(g)));
+      const myStars = (m) => (ratingsFor(m).find((r) => r.user_id === S.uid) || {}).stars || 0;
+      const by = {
+        added: (a, b) => String(status === 'visto' ? b.watched_at || b.added_at : b.added_at).localeCompare(String(status === 'visto' ? a.watched_at || a.added_at : a.added_at)),
+        title: (a, b) => a.title.localeCompare(b.title, 'pt'),
+        year: (a, b) => String(b.release_date || '').localeCompare(String(a.release_date || '')),
+        score: (a, b) => (b.vote_average || 0) - (a.vote_average || 0),
+        mine: (a, b) => myStars(b) - myStars(a),
+      }[sort.value];
+      return list.sort(by);
+    }
+    const v = {
+      root,
+      update() {
+        if (!S.profileId) { toolbar.hidden = true; fill(grid, noProfileBox()); return; }
+        toolbar.hidden = false;
+        const all = viewMovies(S.profileId).filter((m) => m.status === status);
+        const gs = [...new Set(all.flatMap((m) => m.genres || []))].sort((a, b) => a.localeCompare(b, 'pt'));
+        const sel = genre.value;
+        fill(genre, h('option', { value: '' }, 'Todos os géneros'), ...gs.map((g) => h('option', { value: g }, g)));
+        genre.value = gs.includes(sel) ? sel : '';
+        const list = filtered();
+        count.textContent = plural(list.length, 'filme', 'filmes');
+        fill(grid, ...(list.length ? list.map(movieCard) : [h('div', { class: 'empty' },
+          all.length ? 'Nenhum filme com estes filtros.'
+            : status === 'quero_ver' ? h('p', null, 'A lista está vazia. Vai a 🆕 Novidades ou 🔍 Pesquisar e adiciona filmes!')
+              : h('p', null, 'Ainda não marcaram nenhum filme como visto.'))]));
+      },
+    };
+    return v;
+  }
+  function newsView() {
+    const root = h('section', { class: 'view' });
+    return {
+      root,
+      update() {
+        const seen = new Set(lsGet(K('seen'), []));
+        const sec = (title, items) => h('div', { class: 'news-sec' }, h('h2', null, title),
+          h('div', { class: 'grid' }, items.map((it) => tmdbCard(it, { isNew: !seen.has(it.id) }))));
+        const has = S.news.now_playing.length || S.news.upcoming.length;
+        fill(root, 
+          h('div', { class: 'toolbar' },
+            h('button', { class: 'btn ghost', onclick: () => loadNews(true), disabled: !online() }, '🔄 Atualizar'),
+            h('span', { class: 'muted small' }, S.news.at ? `Atualizado: ${fmtDate(S.news.at)}` : ''),
+            S.profileId ? h('span', { class: 'muted small' }, `A adicionar a: ${curProfile().emoji} ${curProfile().name}`) : null),
+          !has ? h('div', { class: 'empty' }, online() ? 'A carregar novidades…' : '📴 Sem internet — as novidades aparecem quando estiveres online.') : null,
+          S.news.now_playing.length ? sec('🎟️ Nos cinemas em Portugal', S.news.now_playing) : null,
+          S.news.upcoming.length ? sec('📅 Estreias brevemente', S.news.upcoming) : null,
+          tmdbCredit());
+        if (S.tab === 'novidades') markNewsSeenSoon();
+      },
+    };
+  }
+  function searchView() {
+    let timer, items = [];
+    const input = h('input', { type: 'search', class: 'big-search', placeholder: '🔍 Procura um filme…', 'aria-label': 'Procurar filme',
+      oninput: () => { clearTimeout(timer); timer = setTimeout(run, 450); },
+      onkeydown: (e) => { if (e.key === 'Enter') { clearTimeout(timer); run(); } } });
+    const msg = h('p', { class: 'muted' });
+    const results = h('div', { class: 'grid' });
+    async function run() {
+      const qv = input.value.trim();
+      if (qv.length < 2) { items = []; msg.textContent = ''; v.update(); return; }
+      if (!online()) { msg.textContent = '📴 A pesquisa precisa de internet.'; return; }
+      msg.textContent = 'A procurar…';
+      try {
+        const r = await callFn('tmdb', { action: 'search', query: qv });
+        if (input.value.trim() !== qv) return;
+        items = r.results || [];
+        msg.textContent = items.length ? '' : 'Não encontrei nada. Tenta o título original em inglês.';
+        v.update();
+      } catch (e) { msg.textContent = isNetErr(e) ? '📴 Sem internet.' : e.message; }
+    }
+    const root = h('section', { class: 'view' }, h('div', { class: 'toolbar' }, input), msg, results, tmdbCredit());
+    const v = { root, update() { fill(results, ...items.map((it) => tmdbCard(it))); } };
+    setTimeout(() => input.focus(), 50);
+    return v;
+  }
+  function votesView() {
+    const root = h('section', { class: 'view' });
+    return {
+      root,
+      update() {
+        const pending = D().proposals.filter((p) => p.status === 'pending');
+        const resolved = D().proposals.filter((p) => p.status !== 'pending').slice(0, 40);
+        const batches = new Map();
+        for (const p of [...pending].sort((a, b) => a.op_index - b.op_index)) {
+          if (!batches.has(p.batch_id)) batches.set(p.batch_id, []);
+          batches.get(p.batch_id).push(p);
+        }
+        fill(root, 
+          h('div', { class: 'intro' }, h('h2', null, '🗳️ Votações'),
+            h('p', { class: 'muted' }, 'Aqui aparecem as alterações feitas sem internet em listas partilhadas. Cada uma só é aplicada quando todos os membros da lista aprovam ✅. Basta um ❌ para ser rejeitada.')),
+          !online() ? h('div', { class: 'banner off' }, '📴 Precisas de internet para votar.') : null,
+          batches.size ? [...batches.values()].map(batchCard) : h('div', { class: 'empty' }, '✨ Nada para votar.'),
+          resolved.length ? h('details', { class: 'history' }, h('summary', null, `Histórico (${resolved.length})`),
+            resolved.map((p) => h('div', { class: `hist ${p.status}` }, p.status === 'approved' ? '✅ ' : '❌ ', p.summary,
+              h('span', { class: 'muted small' }, ` · ${memberName(p.author_id)} · ${(profileById(p.profile_id) || {}).name || ''} · ${fmtDate(p.resolved_at)}`)))) : null);
+      },
+    };
+  }
+  function batchCard(list) {
+    const p0 = list[0];
+    const prof = profileById(p0.profile_id);
+    const memberIds = profileMemberIds(p0.profile_id);
+    const myVote = (p) => D().votes.find((v) => v.proposal_id === p.id && v.user_id === S.uid);
+    return h('div', { class: 'batch', style: { '--c': (prof && prof.color) || '#e50914' } },
+      h('div', { class: 'batch-head' },
+        h('strong', null, `${p0.author_id === S.uid ? 'Tu fizeste' : `${memberName(p0.author_id)} fez`} ${plural(list.length, 'alteração', 'alterações')} offline`),
+        h('div', { class: 'muted small' }, `${prof ? `${prof.emoji} ${prof.name}` : ''} · feito ${fmtDate(p0.made_at)}`)),
+      list.map((p) => {
+        const mv = myVote(p);
+        return h('div', { class: 'prop' },
+          h('div', { class: 'prop-text' }, p.summary),
+          h('div', { class: 'voters' }, memberIds.map((uid) => {
+            const vt = D().votes.find((v) => v.proposal_id === p.id && v.user_id === uid);
+            return h('span', { class: `voter ${vt ? (vt.approve ? 'yes' : 'no') : 'wait'}` }, `${vt ? (vt.approve ? '✅' : '❌') : '⏳'} ${memberName(uid)}`);
+          })),
+          h('div', { class: 'prop-actions' },
+            h('button', { class: `btn small ${mv && mv.approve ? '' : 'ghost'}`, disabled: !online(), onclick: () => vote([p], true) }, '✅ Aprovar'),
+            h('button', { class: `btn small danger ${mv && !mv.approve ? '' : 'ghost'}`, disabled: !online(), onclick: () => vote([p], false) }, '❌ Rejeitar')));
+      }),
+      list.length > 1 ? h('div', { class: 'row end' },
+        h('button', { class: 'btn', disabled: !online(), onclick: () => vote(list, true) }, '✅ Aprovar todas'),
+        h('button', { class: 'btn danger', disabled: !online(), onclick: () => vote(list, false) }, '❌ Rejeitar todas')) : null);
+  }
+  async function vote(list, approve) {
+    if (!online()) return toast('Precisas de internet para votar.', 'warn');
+    let applied = 0, rejected = 0, waiting = 0;
+    try {
+      for (const p of list) {
+        const r = await rpc('vote_proposal', { p_id: p.id, p_approve: approve });
+        if (r === 'approved') applied++; else if (r === 'rejected') rejected++; else waiting++;
+      }
+    } catch (e) { toast(e.message, 'err'); }
+    await loadAll().catch(() => {});
+    if (applied) toast(`✅ ${plural(applied, 'alteração aprovada por todos e aplicada', 'alterações aprovadas por todos e aplicadas')}`);
+    if (rejected) toast(`❌ ${plural(rejected, 'alteração rejeitada', 'alterações rejeitadas')}`, 'warn');
+    if (waiting) toast('🗳️ Voto registado — falta o voto da outra pessoa');
+  }
+
+  /* -------------------------------- definições -------------------------------- */
+  function settingsView() {
+    const root = h('section', { class: 'view settings' });
+    return {
+      root, static: true,
+      update() {
+        const me = D().members.find((m) => m.user_id === S.uid) || {};
+        const name = h('input', { maxlength: '40', value: me.display_name || '' });
+        fill(root, 
+          card('👤 O meu nome', h('form', { class: 'row', onsubmit: async (e) => {
+            e.preventDefault(); const n = name.value.trim(); if (!n) return;
+            try { await q(sb.from('members').update({ display_name: n }).eq('user_id', S.uid)); await loadAll(); toast('Nome guardado'); }
+            catch (e2) { toast(isNetErr(e2) ? 'Precisas de internet.' : e2.message, 'err'); }
+          } }, name, h('button', { class: 'btn', type: 'submit' }, 'Guardar')), h('p', { class: 'muted small' }, `Conta: ${accountLabel(S.email)}`)),
+          card('🔐 Verificação em 2 passos', securityBox()),
+          card('🔑 Mudar password', passwordForm()),
+          card('🔄 Sincronização', syncBox()),
+          card('ℹ️ Sobre e aviso legal', aboutBox()),
+          h('button', { class: 'btn danger full', onclick: logout }, '🚪 Terminar sessão neste dispositivo'));
+      },
+    };
+  }
+  const card = (title, ...kids) => h('div', { class: 'set-card' }, h('h3', null, title), ...kids);
+  function tmdbCredit() {
+    return h('p', { class: 'credit' }, 'Dados e imagens de filmes: ', h('a', { href: 'https://www.themoviedb.org', target: '_blank', rel: 'noopener noreferrer' }, 'TMDB'),
+      '. This product uses the TMDB API but is not endorsed or certified by TMDB.');
+  }
+  // Créditos e aviso legal (exigidos pelos termos da TMDB e da JustWatch)
+  function aboutBox() {
+    const logo = h('img', { class: 'tmdb-logo', src: 'icons/tmdb-logo.svg', alt: 'The Movie Database (TMDB)' });
+    logo.addEventListener('error', () => logo.remove());   // só aparece se tiveres posto o logótipo oficial na pasta icons
+    return h('div', { class: 'stack legal' },
+      h('p', { class: 'muted small' }, `Filmes v${VERSION} — projeto pessoal e privado, sem fins comerciais.`),
+      h('div', { class: 'row wrap' }, h('a', { href: 'https://www.themoviedb.org', target: '_blank', rel: 'noopener noreferrer' }, logo),
+        h('p', { class: 'small' }, 'Dados e imagens de filmes fornecidos por ', h('a', { href: 'https://www.themoviedb.org', target: '_blank', rel: 'noopener noreferrer' }, 'TMDB (The Movie Database)'), '.')),
+      h('p', { class: 'small' }, h('strong', null, 'This product uses the TMDB API but is not endorsed or certified by TMDB.'),
+        ' (Este produto usa a API do TMDB mas não é apoiado nem certificado pelo TMDB.)'),
+      h('p', { class: 'small' }, 'Informação sobre onde ver (streaming, aluguer, compra): ', h('a', { href: 'https://www.justwatch.com', target: '_blank', rel: 'noopener noreferrer' }, 'JustWatch'), ', através do TMDB.'),
+      h('details', null, h('summary', null, 'Aviso legal'),
+        h('ul', { class: 'small muted' },
+          h('li', null, 'Esta app é um projeto pessoal, privado e gratuito, feito para uso próprio de duas pessoas. Não tem publicidade, não vende nada e não gera receitas.'),
+          h('li', null, 'Não aloja, não transmite e não disponibiliza filmes nem séries. Só mostra informação sobre os filmes e links para serviços legais (TMDB, JustWatch e trailers oficiais no YouTube).'),
+          h('li', null, 'Títulos, posters, imagens, descrições, logótipos e marcas pertencem aos respetivos donos e são mostrados através da API do TMDB, nos termos de uso dela.'),
+          h('li', null, 'A app não é afiliada, patrocinada nem aprovada pela TMDB, JustWatch, YouTube, nem por nenhum serviço de streaming ou estúdio.'),
+          h('li', null, 'O acesso é restrito a contas convidadas. Não são recolhidos dados de mais ninguém e não são partilhados com terceiros.'),
+          h('li', null, 'Se és titular de direitos e queres que algum conteúdo seja retirado, abre um pedido (issue) no repositório do GitHub e será removido.'))));
+  }
+  function securityBox() {
+    const box = h('div', { class: 'stack' }, h('p', { class: 'muted' }, 'A carregar…'));
+    (async () => {
+      let factors = [], aal = 'aal1', acc;
+      try {
+        const { data } = await sb.auth.mfa.listFactors(); factors = (data && data.totp) || [];
+        const a = await sb.auth.mfa.getAuthenticatorAssuranceLevel(); aal = (a.data && a.data.currentLevel) || 'aal1';
+        acc = await rpc('my_access');
+      } catch { fill(box, h('p', { class: 'muted' }, '📴 Precisas de internet para gerir a segurança.')); return; }
+      const realEmail = hasRealEmail(S.email);
+      const anyOn = factors.length || acc.mfa_email;
+      const refresh = () => S.views.definicoes.update();
+      fill(box,
+        h('p', null, 'Estado: ', anyOn
+          ? h('strong', { class: 'ok-text' }, '🔐 Ligada — ao entrar pede código')
+          : h('strong', { class: 'warn-text' }, '🔓 Desligada — entras só com a password')),
+        h('p', { class: 'muted small' }, 'É opcional. Se a ligares, ao entrar num dispositivo novo pedimos um código além da password.'),
+
+        // ---- app autenticadora ----
+        h('div', { class: 'opt' },
+          h('div', { class: 'row between' }, h('strong', null, '📱 App autenticadora'),
+            h('span', { class: factors.length ? 'ok-text' : 'muted' }, factors.length ? `ligada (${plural(factors.length, 'dispositivo', 'dispositivos')})` : 'desligada')),
+          factors.map((f) => h('div', { class: 'row between' }, h('span', { class: 'small' }, `📱 ${f.friendly_name || 'Dispositivo'}`),
+            h('button', { class: 'btn small danger ghost', onclick: async () => {
+              if (!(await confirmBox('Remover este dispositivo? Se for o último, a app autenticadora fica desligada.', 'Remover', true))) return;
+              const { error } = await sb.auth.mfa.unenroll({ factorId: f.id });
+              if (error) toast(aal !== 'aal2' ? 'Para remover, entra na app com o código da app autenticadora.' : error.message, 'err', 6000);
+              else { toast('Dispositivo removido'); refresh(); }
+            } }, 'Remover'))),
+          h('button', { class: `btn ${factors.length ? 'ghost small' : ''}`, onclick: () => enrollTotp(box) }, factors.length ? '＋ Adicionar outro dispositivo' : 'Ligar app autenticadora')),
+
+        // ---- código por email ----
+        h('div', { class: 'opt' },
+          h('div', { class: 'row between' }, h('strong', null, '📧 Código por email'),
+            h('span', { class: acc.mfa_email ? 'ok-text' : 'muted' }, acc.mfa_email ? 'ligado' : 'desligado')),
+          !realEmail
+            ? h('p', { class: 'muted small' }, 'Indisponível: esta conta usa só nome de utilizador (não tem email).')
+            : acc.mfa_email
+              ? h('button', { class: 'btn small danger ghost', onclick: async () => {
+                  if (!(await confirmBox('Desligar o código por email?', 'Desligar', true))) return;
+                  try { await rpc('disable_email_2fa'); toast('Código por email desligado'); refresh(); } catch (e) { toast(e.message, 'err'); }
+                } }, 'Desligar')
+              : h('button', { class: 'btn', onclick: () => enableEmail2fa(box) }, 'Ligar código por email'),
+          realEmail ? h('p', { class: 'muted tiny' }, `Os códigos vêm de filmes.fpu@gmail.com para ${S.email}.`) : null),
+
+        factors.length ? h('p', { class: 'muted small' }, '💡 Dica: liga a app autenticadora em 2 dispositivos (ou também o email) para nunca ficares trancado fora.') : null);
+    })();
+    return box;
+  }
+  async function enableEmail2fa(box) {
+    if (!online()) return toast('Precisas de internet.', 'warn');
+    const code = h('input', { class: 'code-input', inputmode: 'numeric', maxlength: '6', placeholder: '000000', autocomplete: 'one-time-code' });
+    const err = h('p', { class: 'err' });
+    try {
+      const r = await callFn('email-code', { action: 'send', enable: true });
+      fill(box,
+        h('p', null, `📧 Enviámos um código para ${r.to}. Escreve-o aqui para confirmar que o email é teu (vê também o spam).`),
+        h('form', { class: 'stack', onsubmit: async (e) => {
+          e.preventDefault();
+          try { await callFn('email-code', { action: 'verify', code: code.value.trim(), enable: true }); toast('📧 Código por email ligado'); S.views.definicoes.update(); }
+          catch (e2) { err.textContent = e2.message; }
+        } }, code, h('button', { class: 'btn', type: 'submit' }, 'Confirmar e ligar'), err),
+        h('button', { class: 'link', onclick: () => S.views.definicoes.update() }, 'Cancelar'));
+      code.focus();
+    } catch (e) { toast(e.message, 'err', 6000); }
+  }
+  async function enrollTotp(box) {
+    if (!online()) return toast('Precisas de internet.', 'warn');
+    try {
+      const { data: lf } = await sb.auth.mfa.listFactors();
+      for (const f of ((lf && lf.all) || [])) if (f.factor_type === 'totp' && f.status !== 'verified') await sb.auth.mfa.unenroll({ factorId: f.id });
+    } catch { /* ignora */ }
+    const { data, error } = await sb.auth.mfa.enroll({ factorType: 'totp', issuer: 'Filmes', friendlyName: `Dispositivo ${new Date().toLocaleDateString('pt-PT')} ${Math.random().toString(36).slice(2, 6)}` });
+    if (error) { toast(/aal2|AAL2/.test(error.message) ? 'Para adicionar outro dispositivo, entra com o código da app autenticadora.' : error.message, 'err', 6000); return; }
+    const code = h('input', { class: 'code-input', inputmode: 'numeric', maxlength: '6', placeholder: '000000', autocomplete: 'one-time-code' });
+    const err = h('p', { class: 'err' });
+    const qr = typeof data.totp.qr_code === 'string' && data.totp.qr_code.startsWith('data:image/svg+xml') ? data.totp.qr_code : null;
+    fill(box, 
+      h('ol', { class: 'steps' },
+        h('li', null, 'Abre uma app autenticadora: no iPhone podes usar a app Palavras-passe (ou Google/Microsoft Authenticator).'),
+        h('li', null, 'Adiciona uma conta lendo este código QR:'),
+      ),
+      qr ? h('img', { class: 'qr', src: qr, alt: 'Código QR para a app autenticadora' }) : null,
+      h('p', { class: 'muted small' }, 'Não dá para ler? Escreve esta chave: ', h('code', { class: 'secret' }, data.totp.secret)),
+      h('p', null, '3. Escreve o código de 6 dígitos que aparece:'),
+      h('form', { class: 'stack', onsubmit: async (e) => {
+        e.preventDefault();
+        const { error: vErr } = await sb.auth.mfa.challengeAndVerify({ factorId: data.id, code: code.value.trim() });
+        if (vErr) { err.textContent = 'Código errado. Tenta o código seguinte.'; return; }
+        toast('🔐 App autenticadora ativada!'); S.views.definicoes.update();
+      } }, code, h('button', { class: 'btn', type: 'submit' }, 'Ativar'), err),
+      h('button', { class: 'link', onclick: async () => { await sb.auth.mfa.unenroll({ factorId: data.id }); S.views.definicoes.update(); } }, 'Cancelar'));
+    code.focus();
+  }
+  function passwordForm() {
+    const p1 = h('input', { type: 'password', placeholder: 'Nova password (mín. 10 caracteres)', autocomplete: 'new-password' });
+    const p2 = h('input', { type: 'password', placeholder: 'Repetir nova password', autocomplete: 'new-password' });
+    return h('form', { class: 'stack', onsubmit: async (e) => {
+      e.preventDefault();
+      if (p1.value.length < 10) return toast('A password tem de ter pelo menos 10 caracteres.', 'warn');
+      if (p1.value !== p2.value) return toast('As passwords não são iguais.', 'warn');
+      const { error } = await sb.auth.updateUser({ password: p1.value });
+      if (error) return toast(isNetErr(error) ? 'Precisas de internet.' : error.message, 'err');
+      p1.value = ''; p2.value = ''; toast('🔑 Password mudada');
+    } }, p1, p2, h('button', { class: 'btn', type: 'submit' }, 'Mudar password'));
+  }
+  function syncBox() {
+    const n = queueSize();
+    return h('div', { class: 'stack' },
+      h('p', null, online() ? '🟢 Online — tudo sincroniza em tempo real.' : '📴 Offline — as alterações ficam guardadas neste dispositivo.'),
+      h('p', { class: 'muted small' }, n ? `${plural(n, 'alteração', 'alterações')} à espera de envio.` : 'Nada por enviar.'),
+      h('div', { class: 'row wrap' },
+        h('button', { class: 'btn ghost', disabled: !online(), onclick: async () => { await syncNow(); toast('🔄 Sincronizado'); S.views.definicoes.update(); } }, '🔄 Sincronizar agora'),
+        n ? h('button', { class: 'btn danger ghost', onclick: async () => {
+          if (!(await confirmBox('Apagar as alterações offline que ainda não foram enviadas?', 'Apagar', true))) return;
+          setQueue({ batches: [], ratings: [] }); render('nav');
+        } }, 'Descartar alterações offline') : null));
+  }
+
+  /* --------------------------------- perfis --------------------------------- */
+  function profileDialog(p, first = false) {
+    const isNew = !p;
+    if (!isNew && p.owner_id !== S.uid) {
+      const close = modal(`${p.emoji} ${p.name}`, h('div', { class: 'stack' },
+        h('p', null, `Lista de ${memberName(p.owner_id)}, partilhada contigo.`),
+        h('p', { class: 'muted' }, `Membros: ${profileMemberIds(p.id).map(memberName).join(', ')}`),
+        h('p', { class: 'muted small' }, 'Podes adicionar e mudar filmes à vontade. Só quem criou a lista pode mudar o nome ou a partilha.'),
+        h('button', { class: 'btn danger ghost', onclick: async () => {
+          if (!(await confirmBox(`Sair de «${p.name}»? Deixas de a ver.`, 'Sair da lista', true))) return;
+          try { await rpc('set_profile_share', { p_profile: p.id, p_user: S.uid, p_shared: false }); close(); await loadAll(); }
+          catch (e) { toast(isNetErr(e) ? 'Precisas de internet.' : e.message, 'err'); }
+        } }, '🚪 Sair desta lista')));
+      return;
+    }
+    const EMOJIS = ['🎬', '🍿', '❤️', '👻', '🚀', '😂', '🦸', '🎭', '🧸', '🔪', '🌙', '⭐', '🐉', '🌈'];
+    const COLORS = ['#e50914', '#ff7a00', '#f5c518', '#22c55e', '#06b6d4', '#3b82f6', '#8b5cf6', '#ec4899'];
+    let emoji = (p && p.emoji) || '🍿';
+    let color = (p && p.color) || COLORS[D().profiles.length % COLORS.length];
+    const name = h('input', { value: (p && p.name) || (first ? 'Nós dois' : ''), maxlength: '40', placeholder: 'Ex.: Nós dois, Só eu, Terror…' });
+    const emojiRow = h('div', { class: 'pick' });
+    const colorRow = h('div', { class: 'pick' });
+    const drawPick = () => {
+      fill(emojiRow, ...EMOJIS.map((e) => h('button', { type: 'button', class: `pick-btn ${e === emoji ? 'on' : ''}`, onclick: () => { emoji = e; drawPick(); } }, e)));
+      fill(colorRow, ...COLORS.map((c) => h('button', { type: 'button', class: `swatch ${c === color ? 'on' : ''}`, style: { background: c }, 'aria-label': `Cor ${c}`, onclick: () => { color = c; drawPick(); } })));
+    };
+    drawPick();
+    const others = D().members.filter((m) => m.user_id !== S.uid);
+    const wasShared = (uid) => !!p && D().pm.some((x) => x.profile_id === p.id && x.user_id === uid);
+    const share = new Map(others.map((m) => [m.user_id, wasShared(m.user_id)]));
+    const shareBox = others.length
+      ? h('div', { class: 'stack' },
+        others.map((m) => h('label', { class: 'switch-row' },
+          h('input', { type: 'checkbox', checked: share.get(m.user_id), onchange: (e) => share.set(m.user_id, e.target.checked) }),
+          h('span', null, `Partilhar com ${m.display_name || 'a outra pessoa'}`))),
+        h('p', { class: 'muted small' }, '👥 Partilhado: os dois podem mexer a qualquer altura — mesmo que o outro esteja desligado — e as alterações aparecem logo aos dois. O que for feito sem internet vai a votação. 🔒 Privado: só tu vês.'))
+      : h('p', { class: 'muted small' }, 'Ainda não há mais ninguém na app com quem partilhar (a outra pessoa tem de entrar pelo menos uma vez).');
+    const save = h('button', { class: 'btn', type: 'submit' }, isNew ? 'Criar lista' : 'Guardar');
+    const form = h('form', { class: 'stack', onsubmit: async (e) => {
+      e.preventDefault();
+      const n = name.value.trim();
+      if (!n) return toast('Dá um nome à lista.', 'warn');
+      if (!online()) return toast('Precisas de internet para criar ou editar listas.', 'warn');
+      save.disabled = true;
+      try {
+        let id = p && p.id;
+        if (isNew) id = await rpc('create_profile', { p_name: n, p_emoji: emoji, p_color: color });
+        else await rpc('update_profile', { p_profile: id, p_name: n, p_emoji: emoji, p_color: color });
+        for (const [uid, on] of share) if (on !== wasShared(uid)) await rpc('set_profile_share', { p_profile: id, p_user: uid, p_shared: on });
+        S.profileId = id; lsSet(K('profile'), id);
+        close(); await loadAll();
+        toast(isNew ? '✨ Lista criada' : 'Lista guardada');
+      } catch (e2) { toast(e2.message, 'err'); save.disabled = false; }
+    } },
+      first ? h('p', { class: 'muted' }, 'Uma lista junta os filmes que querem ver e os que já viram. Qualquer um pode criar as listas que quiser (ex.: «Nós dois», «Só eu», «Terror») e escolher se a partilha ou não.') : null,
+      h('label', { class: 'lbl' }, 'Nome', name),
+      h('div', { class: 'lbl' }, 'Ícone'), emojiRow,
+      h('div', { class: 'lbl' }, 'Cor'), colorRow,
+      h('h3', null, 'Partilha'), shareBox,
+      save,
+      !isNew ? h('button', { type: 'button', class: 'btn danger ghost', onclick: async () => {
+        if (!(await confirmBox(`Apagar «${p.name}» e todos os filmes dela? Não dá para desfazer.`, 'Apagar lista', true))) return;
+        try { await rpc('delete_profile', { p_profile: p.id }); close(); S.profileId = null; await loadAll(); toast('Lista apagada'); }
+        catch (e) { toast(isNetErr(e) ? 'Precisas de internet.' : e.message, 'err'); }
+      } }, '🗑️ Apagar lista') : null);
+    const close = modal(isNew ? '✨ Nova lista' : `Editar ${p.emoji} ${p.name}`, form);
+    name.focus();
+  }
+
+  /* --------------------------------- arranque --------------------------------- */
+  async function boot() {
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+    const { data } = await sb.auth.getSession();
+    if (!data.session) return showLogin();
+    afterLogin(data.session);
+  }
+  boot();
+})();
