@@ -29,6 +29,11 @@
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; background: var(--bg); color: var(--text); }
+/* sem o "azul" de seleção ao tocar/clicar duas vezes em cartões, botões e títulos (parece uma app, não uma página) */
+body { -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+/* …mas continua a dar para escrever/copiar onde faz sentido */
+input, textarea, select, [contenteditable="true"], .overview, .others .muted, .set-card p, .tour p, .toast { -webkit-user-select: text; user-select: text; }
+.secret, .invite-code, .mono, .pair-code { -webkit-user-select: all; user-select: all; }
 body {
   font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   font-size: 15px; line-height: 1.45; min-height: 100vh; letter-spacing: -.005em;
@@ -528,7 +533,7 @@ html[data-festa] body {
   box-shadow: 0 0 14px color-mix(in srgb, var(--festa1, #fff) 35%, transparent); }
 .festa-chip:hover { transform: scale(1.08) rotate(-6deg); }
 .festa-chip:active { transform: scale(.94); }
-.festa-garland { position: absolute; left: 6px; right: 6px; bottom: -10px; height: 16px; display: flex; justify-content: space-between; pointer-events: none;
+.festa-garland { position: absolute; left: 6px; right: 6px; bottom: -10px; height: 16px; display: flex; justify-content: space-between; pointer-events: none; overflow-x: clip; overflow-y: visible;
   background: radial-gradient(120% 22px at 50% -6px, transparent 62%, rgba(255, 255, 255, .22) 64%, transparent 68%) 0 0 / 52px 14px repeat-x; }
 .festa-garland i { position: relative; pointer-events: auto; cursor: pointer; font-style: normal; transform-origin: 50% 0; will-change: transform, opacity; }
 .festa-garland i::after { content: ''; position: absolute; inset: -10px -8px; }      /* área de toque maior */
