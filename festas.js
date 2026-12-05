@@ -657,23 +657,59 @@
   const seeded = (seed) => () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   const hashStr = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
   const smooth = (e0, e1, x) => { const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
-  const capState = new WeakMap();                                  // elemento → estado do monte (para o abanar e o rato "limpar" a neve)
-  function buildCap(el) {
-    const w = Math.round(el.offsetWidth);
+  const capState = new WeakMap();
+  // espaço livre por cima de um elemento: procura o que está imediatamente acima (irmãos anteriores, subindo até 4 níveis)
+  // posição "de layout" (sem contar com animações/transform, que mexem no getBoundingClientRect enquanto os cartões entram)
+  function lbox(e) {
+    let x = 0, y = 0;
+    for (let n = e; n; n = n.offsetParent) { x += n.offsetLeft; y += n.offsetTop; }
+    return { top: y, left: x, right: x + e.offsetWidth, bottom: y + e.offsetHeight, w: e.offsetWidth, h: e.offsetHeight };
+  }
+  // espaço livre por cima de um elemento: procura o que está imediatamente acima (irmãos anteriores, subindo até 4 níveis)
+  function roomAbove(el) {
+    const er = lbox(el);
+    let node = el;
+    for (let lvl = 0; lvl < 4 && node && node !== document.body; lvl++) {
+      let best = -Infinity;
+      for (let s = node.previousElementSibling; s; s = s.previousElementSibling) {
+        if (!(s instanceof HTMLElement) || s.classList.contains('snowcap')) continue;
+        const r = lbox(s);
+        if (!r.w || !r.h || r.left >= er.right - 2 || r.right <= er.left + 2) continue;
+        if (r.bottom <= er.top + 2 && r.bottom > best) best = r.bottom;
+      }
+      if (best > -Infinity) return er.top - best;
+      node = node.parentElement;
+      if (node && node !== document.body) {                       // chegou ao topo do "pai": não sai por cima de uma caixa com fundo/borda
+        const cs = getComputedStyle(node);
+        if (cs.overflow !== 'visible' || cs.borderTopWidth !== '0px' || (cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent')) {
+          const room = er.top - lbox(node).top - 4;                // não toca na borda da caixa
+          if (room < 60) return room;
+        }
+      }
+    }
+    return 999;
+  }
+  function dropCap(el, key) {
+    const old = el.querySelector(':scope > .snowcap');
+    if (old) { old.remove(); caps.set.delete(old); }
+    el.dataset.capw = key || String(Math.round(el.offsetWidth));  // lembra-se que já viu (para não estar sempre a tentar)
+    delete el.dataset.capt;
+    capState.delete(el);
+  }                                  // elemento → estado do monte (para o abanar e o rato "limpar" a neve)
+  const isInside = (el) => el.classList.contains('hero') || el.classList.contains('modal-head');
+  // (lê o layout todo antes e só depois escreve: evita que o browser recalcule a página a cada monte)
+  function buildCap(el, key, room, w = Math.round(el.offsetWidth), radius = null) {
     if (w < 28 || el.closest('.festa-garland, .tour')) return;
     const small = el.classList.contains('small'), btn = el.classList.contains('btn');
     const inside = el.classList.contains('hero') || el.classList.contains('modal-head');   // estes cortam o que sai para fora
     let maxT = btn ? (small ? 8 : 12) : inside ? 8 : el.id === 'tabs' ? 11 : 16;        // espessura máxima da neve
     const ice = btn ? (small ? 4 : 6) : 12;                                                // comprimento máximo dos pingentes
-    const rad = inside ? 0 : Math.min(w / 2, parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0);
-    // se houver outro botão/cartão logo por cima (ex.: botões empilhados no telemóvel), a neve fica mais baixa para não o tapar
+    const rad = inside ? 0 : Math.min(w / 2, radius ?? (parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0));
+    // a neve só ocupa o espaço livre por cima: se houver texto/botão logo acima, fica mais baixa (ou nem aparece)
     if (!inside) {
-      const prev = el.previousElementSibling;
-      if (prev && !prev.hidden) {
-        const pr = prev.getBoundingClientRect(), er = el.getBoundingClientRect();
-        const gap = er.top - pr.bottom;
-        if (pr.width && pr.left < er.right && pr.right > er.left && gap >= 0 && gap < maxT * 1.35) maxT = Math.max(4, (gap - 1) / 1.35);
-      }
+      const gap = room ?? roomAbove(el);
+      if (gap < 6) { dropCap(el, key); return; }
+      if (gap < maxT * 1.35 + 1) maxT = Math.max(3.5, (gap - 1.5) / 1.35);
     }
     const capH = Math.ceil(maxT * 1.35), oh = inside ? 0 : 1.5;
     const R = seeded(hashStr(`${el.className}|${el.textContent.slice(0, 40)}|${w}`));
@@ -805,7 +841,7 @@
     st.svg = svg;
     st.shape();
     el.append(svg);
-    el.dataset.capw = String(w);
+    el.dataset.capw = key || String(w);
     el.dataset.capt = String(Math.round(maxT * 0.75));            // altura média da neve (para os flocos pousarem em cima dela)
     caps.set.add(svg);
     capState.set(el, st);
@@ -905,23 +941,36 @@
     if (st && e.clientY < r.top + 14 && e.clientY > r.top - st.maxT * 1.3) brushCap(el, e);
   }
   function scanCaps() {
-    caps.timer = 0;
+    clearTimeout(caps.timer); caps.timer = 0;
     if (!caps.on) return;
+    const todo = [];
     for (const el of document.querySelectorAll(CAP_SEL)) {
       if (el.id === 'tabs' && getComputedStyle(el).position !== 'fixed') continue;   // no computador a barra não é "flutuante"
       const w = Math.round(el.offsetWidth);
       if (!w) continue;
-      if (el.dataset.capw !== String(w) || !el.querySelector(':scope > .snowcap')) buildCap(el);
+      // a "chave" muda se mudar a largura ou o espaço livre por cima → só então se refaz o monte
+      const room = isInside(el) ? null : Math.min(30, Math.round(roomAbove(el)));
+      const key = room === null ? String(w) : `${w}:${room}`;
+      if (el.dataset.capw !== key || (!el.querySelector(':scope > .snowcap') && el.dataset.capt)) {
+        todo.push([el, key, room, w, parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0]);
+      }
     }
+    for (const [el, key, room, w, rad] of todo) buildCap(el, key, room, w, rad);
   }
   const scheduleCaps = () => { if (caps.on && !caps.timer) caps.timer = setTimeout(scanCaps, 120); };
   function startCaps(motion) {
     if (caps.on) return;
     caps.on = true; caps.motion = !!motion;
     if (motion) { document.addEventListener('pointerdown', onCapDown, { passive: true, capture: true }); document.addEventListener('pointermove', onCapMove, { passive: true }); }
-    caps.mo = new MutationObserver(scheduleCaps);
+    caps.mo = new MutationObserver((list) => {
+      for (const m of list) {
+        if (m.type === 'attributes') { scanCaps(); return; }
+        for (const n of m.addedNodes) if (n.nodeType === 1 && !(n.classList && n.classList.contains('snowcap'))) { scanCaps(); return; }
+      }
+    });
     caps.mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
     window.addEventListener('resize', scheduleCaps);
+    document.addEventListener('animationend', scheduleCaps, true);
     caps.poll = setInterval(scanCaps, 2500);
     scanCaps();
   }
@@ -932,6 +981,7 @@
     growing.clear(); cancelAnimationFrame(growRaf); growRaf = 0;
     if (caps.mo) caps.mo.disconnect();
     window.removeEventListener('resize', scheduleCaps);
+    document.removeEventListener('animationend', scheduleCaps, true);
     clearInterval(caps.poll); clearTimeout(caps.timer); caps.timer = 0;
     for (const s of caps.set) { if (s.parentNode) { delete s.parentNode.dataset.capw; delete s.parentNode.dataset.capt; s.remove(); } }
     caps.set.clear();
@@ -1013,6 +1063,7 @@
   window.FILMES_FESTAS = Object.freeze({
     COUNTRIES, FESTAS, current, upcoming, countdown, start, stop, decorate, celebrate, setSound, play,
     burst: (x, y) => { if (!active) return; if (cv) addBurst(x, y, false); tapSound(x); },   // pequena festa num ponto (ex.: «Já vi»)
+    _scan: () => { const t = performance.now(); scanCaps(); return performance.now() - t; },
     active: () => active, running: () => !!cv, _count: () => parts.length, _parts: () => parts, _sound: () => ({ on: SND.on, loaded: [...SND.bufs.keys()], ctx: SND.ctx ? SND.ctx.state : null }),
   });
 })();
