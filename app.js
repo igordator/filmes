@@ -14,7 +14,7 @@
     auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'filmes-auth' },
   });
 
-  const VERSION = '1.0.0';
+  const VERSION = '1.3.0';
   const SAFE_PATH = /^\/[A-Za-z0-9_.-]+$/;
   const imgUrl = (p, size = 'w342') => (p && SAFE_PATH.test(p) ? `https://image.tmdb.org/t/p/${size}${p}` : null);
 
@@ -74,9 +74,10 @@
 
   function toast(msg, type = 'ok', ms = 3500) {
     const box = $('#toasts');
-    if ([...box.children].some((x) => x.textContent === msg && !x.classList.contains('out'))) return;   // sem repetidos
+    if ([...box.children].some((x) => x.dataset.msg === msg && !x.classList.contains('out'))) return;   // sem repetidos
     while (box.children.length >= 3) box.firstChild.remove();                                           // no máximo 3
-    const t = h('div', { class: `toast ${type}`, role: 'status' }, msg);
+    const t = h('div', { class: `toast ${type}`, role: 'status' }, /^\p{Extended_Pictographic}/u.test(msg) ? null : h('span', { class: 'toast-ico' }, type === 'err' ? '⚠️' : type === 'warn' ? '💡' : '✨'), h('span', null, msg));
+    t.dataset.msg = msg;
     box.append(t);
     setTimeout(() => t.classList.add('out'), ms);
     setTimeout(() => t.remove(), ms + 400);
@@ -128,9 +129,10 @@
 
   /* --------------------------- dados e cache local --------------------------- */
   const D = () => S.data;
-  const memberName = (uid) => (D().members.find((m) => m.user_id === uid) || {}).display_name || (uid === S.uid ? 'Eu' : 'Alguém');
+  const memberName = (uid) => { const m = D().members.find((x) => x.user_id === uid) || {}; return m.display_name || m.username || (uid === S.uid ? 'Eu' : 'Alguém'); };
   const profileById = (id) => D().profiles.find((p) => p.id === id);
-  const profileMemberIds = (pid) => D().pm.filter((x) => x.profile_id === pid).map((x) => x.user_id);
+  const profileMemberIds = (pid) => D().pm.filter((x) => x.profile_id === pid && x.accepted !== false).map((x) => x.user_id);
+  const pendingMemberIds = (pid) => D().pm.filter((x) => x.profile_id === pid && x.accepted === false).map((x) => x.user_id);
   const isShared = (pid) => profileMemberIds(pid).length > 1;
   const curProfile = () => profileById(S.profileId);
 
@@ -310,23 +312,37 @@
     setQueue(qd);
   }
 
-  async function loadAll() {
+  // Junta pedidos: se já está a carregar, faz só mais UM carregamento no fim (em vez de vários seguidos)
+  function loadAll() {
+    if (S.loadingP) { S.loadAgain = true; return S.loadingP; }
+    S.loadingP = loadAllNow().finally(() => {
+      S.loadingP = null;
+      if (S.loadAgain) { S.loadAgain = false; loadAll().catch(() => {}); }
+    });
+    return S.loadingP;
+  }
+  async function loadAllNow() {
     if (!online() || !S.uid) return;
     const acc = await rpc('my_access');
     if (!acc.member) { showNotMember(); return; }
     if (!acc.mfa_ok) { showMfa(acc); return; }
-    const [members, profiles, pm, movies, ratings, proposals, votes] = await Promise.all([
-      q(sb.from('members').select('user_id,display_name')),
+    if (!acc.device_ok) { ensureDevice(); return; }
+    S.deviceId = acc.device_id; S.isAdmin = !!acc.is_admin; S.username = acc.username;
+    rpc('my_list_invites').then((li) => { S.listInvites = li || []; renderBanner(); alertListInvites(); }).catch(() => {});
+    const [members, profiles, pm, movies, ratings, proposals, votes, requests] = await Promise.all([
+      q(sb.from('members').select('user_id,display_name,username')),
       q(sb.from('profiles').select('*').order('created_at')),
-      q(sb.from('profile_members').select('profile_id,user_id')),
+      q(sb.from('profile_members').select('profile_id,user_id,accepted')),
       q(sb.from('movies').select('*').order('added_at', { ascending: false })),
       q(sb.from('ratings').select('*')),
       q(sb.from('proposals').select('*').order('made_at', { ascending: false }).limit(300)),
       q(sb.from('proposal_votes').select('*')),
+      q(sb.from('access_requests').select('id,device_name,code,status,created_at').eq('status', 'pending')),
     ]);
     S.data = { members, profiles, pm, movies, ratings, proposals, votes };
     saveCache();
     render();
+    alertRequests(requests || []);
   }
   function scheduleReload() {
     clearTimeout(S.reloadTimer);
@@ -335,13 +351,16 @@
   function subscribeRealtime() {
     if (S.channel) sb.removeChannel(S.channel);
     S.channel = sb.channel('filmes-sync');
-    for (const t of ['members', 'profiles', 'profile_members', 'movies', 'ratings', 'proposals', 'proposal_votes']) {
+    for (const t of ['members', 'profiles', 'profile_members', 'movies', 'ratings', 'proposals', 'proposal_votes', 'access_requests', 'devices', 'security_events']) {
       S.channel.on('postgres_changes', { event: '*', schema: 'public', table: t }, scheduleReload);
     }
     S.channel.subscribe();
   }
   async function syncNow(first = false) {
     try {
+      // garante uma sessão válida (renova o token se expirou enquanto estava offline)
+      const { data: ss } = await sb.auth.getSession();
+      if (!ss || !ss.session) { await sb.auth.signOut({ scope: 'local' }).catch(() => {}); return showLogin('A sessão expirou. Entra outra vez — as alterações offline continuam guardadas.'); }
       await flushQueue();
       await loadAll();
       if (first) await checkOnboarding();
@@ -390,16 +409,59 @@
     authScreen(
       h('form', { class: 'stack', onsubmit: async (e) => {
         e.preventDefault(); btn.disabled = true; err.textContent = '';
-        const { data, error } = await sb.auth.signInWithPassword({ email: toLoginEmail(email.value), password: pass.value });
-        btn.disabled = false;
-        if (error) {
-          err.textContent = isNetErr(error) ? 'Sem ligação à internet.' : /invalid/i.test(error.message) ? 'Utilizador ou password errados.' : error.message;
-          return;
+        try {
+          const session = await secureLogin(email.value, pass.value);
+          afterLogin(session);
+        } catch (e2) {
+          err.textContent = isNetErr(e2) ? 'Sem ligação à internet.' : e2.message;
+          btn.disabled = false;
         }
-        afterLogin(data.session);
       } }, email, pass, btn, err),
+      h('button', { class: 'btn ghost full', type: 'button', onclick: showSignup }, '🎟️ Tenho um convite'),
       h('p', { class: 'muted small center' }, '🔒 Só quem foi convidado consegue entrar.'));
     email.focus();
+  }
+  // Entrar SEMPRE pela função "login" do servidor (conta tentativas erradas e bloqueia temporariamente)
+  async function secureLogin(user, password) {
+    const r = await callFn('login', { username: user.trim().toLowerCase(), password });
+    const { data, error } = await sb.auth.setSession({ access_token: r.session.access_token, refresh_token: r.session.refresh_token });
+    if (error || !data.session) throw new Error('Não foi possível iniciar a sessão. Tenta outra vez.');
+    return data.session;
+  }
+  function showSignup() {
+    const code = h('input', { placeholder: 'Código do convite (ex.: K7QP-2MXA-9TRE)', autocapitalize: 'characters', spellcheck: 'false', maxlength: '20', required: true, class: 'mono' });
+    const name = h('input', { placeholder: 'O teu nome (ex.: Rui)', maxlength: '40', autocomplete: 'given-name', required: true });
+    const user = h('input', { placeholder: 'Nome de utilizador (para entrar)', autocapitalize: 'none', spellcheck: 'false', maxlength: '30', autocomplete: 'username', required: true });
+    const p1 = h('input', { type: 'password', placeholder: 'Password (mín. 10 caracteres)', autocomplete: 'new-password', required: true });
+    const p2 = h('input', { type: 'password', placeholder: 'Repetir password', autocomplete: 'new-password', required: true });
+    const meter = h('div', { class: 'meter' }, h('i'));
+    const hint = h('p', { class: 'muted tiny' }, 'Usa 10+ caracteres e mistura letras, números ou símbolos. Uma frase também serve: "pipocas-no-sofa-2026".');
+    const err = h('p', { class: 'err' });
+    const btn = h('button', { class: 'btn full', type: 'submit' }, 'Criar conta');
+    const strength = (pw) => {
+      let sc = 0; if (pw.length >= 10) sc++; if (pw.length >= 14) sc++;
+      sc += [/[a-z]/, /[A-Z]/, /[0-9]/, /[^A-Za-z0-9]/].filter((r) => r.test(pw)).length - 1;
+      return Math.max(0, Math.min(4, sc));
+    };
+    p1.addEventListener('input', () => { const v = strength(p1.value); meter.dataset.s = String(v); });
+    user.addEventListener('input', () => { user.value = user.value.toLowerCase().replace(/[^a-z0-9._-]/g, ''); });
+    code.addEventListener('input', () => { code.value = code.value.toUpperCase(); });
+    authScreen(
+      h('h2', { class: 'center' }, '🎟️ Criar conta com convite'),
+      h('form', { class: 'stack', onsubmit: async (e) => {
+        e.preventDefault(); err.textContent = '';
+        if (p1.value !== p2.value) { err.textContent = 'As passwords não são iguais.'; return; }
+        if (!online()) { err.textContent = 'Precisas de internet.'; return; }
+        btn.disabled = true;
+        try {
+          const r = await callFn('signup', { code: code.value, username: user.value, display_name: name.value, password: p1.value });
+          toast('🎉 Conta criada! A entrar…');
+          try { afterLogin(await secureLogin(r.username, p1.value)); }
+          catch { showLogin('Conta criada. Entra com o teu nome de utilizador.'); }
+        } catch (e2) { err.textContent = e2.message; btn.disabled = false; }
+      } }, code, name, user, p1, meter, p2, hint, btn, err),
+      h('button', { class: 'link muted', type: 'button', onclick: () => showLogin() }, '← Já tenho conta'));
+    code.focus();
   }
   function showNotMember() {
     authScreen(h('p', null, 'Esta conta ainda não tem acesso à app.'),
@@ -475,14 +537,146 @@
     }
     if (!acc.member) return showNotMember();
     if (!acc.mfa_ok) return showMfa(acc);
+    if (!acc.device_ok) return ensureDevice();
+    S.deviceId = acc.device_id; S.isAdmin = !!acc.is_admin; S.username = acc.username;
     enterApp();
+  }
+
+  /* --------------------------- aprovação de dispositivos --------------------------- */
+  // Cada dispositivo guarda um segredo aleatório (nunca sai daqui em claro, a não ser para o servidor o reconhecer).
+  function deviceToken() {
+    const k = `filmes.devtoken.${S.uid}`;
+    let t = lsGet(k, null);
+    if (!t || typeof t !== 'string' || t.length < 32) {
+      const b = new Uint8Array(32); crypto.getRandomValues(b);
+      t = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+      lsSet(k, t);
+    }
+    return t;
+  }
+  function deviceName() {
+    const ua = navigator.userAgent;
+    const os = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android'
+      : /Windows/.test(ua) ? 'Windows' : /Mac OS X/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : 'Dispositivo';
+    const br = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Firefox\//.test(ua) ? 'Firefox'
+      : /CriOS|Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
+    const app = window.matchMedia && window.matchMedia('(display-mode: standalone)').matches ? 'App' : br;
+    return `${app} · ${os}`;
+  }
+  async function ensureDevice() {
+    if (S.ensuring) return;
+    S.ensuring = true;
+    try {
+      const res = await rpc('register_device', { p_token: deviceToken(), p_name: deviceName() });
+      if (res.status === 'approved') {
+        const { data } = await sb.auth.getSession();
+        S.ensuring = false;
+        return afterLogin(data.session);
+      }
+      showPending(res);
+    } catch (e) {
+      authScreen(h('p', { class: 'err' }, e.message), h('button', { class: 'btn ghost full', onclick: logout }, 'Sair'));
+    } finally { S.ensuring = false; }
+  }
+  function showPending(res) {
+    clearInterval(S.pendingTimer);
+    const status = h('p', { class: 'muted center small' }, 'À espera de aprovação…');
+    authScreen(
+      h('div', { class: 'pending-ico' }, '🛡️'),
+      h('h2', { class: 'center' }, 'Novo dispositivo'),
+      h('p', { class: 'center' }, 'Para tua segurança, abre a app num dispositivo onde já tenhas entrado e carrega em ', h('strong', null, 'Aprovar'), '.'),
+      h('div', { class: 'pair-code', 'aria-label': 'Código de confirmação' }, String(res.code)),
+      h('p', { class: 'muted center small' }, 'Confirma que o código no outro dispositivo é o mesmo.'),
+      status,
+      h('div', { class: 'spinner' }),
+      h('details', { class: 'small muted' }, h('summary', null, 'Perdeste todos os teus dispositivos?'),
+        h('p', null, 'Quem gere a app pode repor os dispositivos da tua conta no Supabase (ficheiro 05-repor-dispositivos.sql). Se tiveres a verificação em 2 passos ligada, entrar com o código também aprova este dispositivo.')),
+      h('button', { class: 'link muted', type: 'button', onclick: () => { clearInterval(S.pendingTimer); logout(); } }, 'Cancelar e sair'));
+    S.pendingTimer = setInterval(async () => {
+      if (!online()) { status.textContent = '📴 Sem internet…'; return; }
+      try {
+        const acc = await rpc('my_access');
+        if (acc.device_ok) { clearInterval(S.pendingTimer); toast('✅ Dispositivo aprovado'); const { data } = await sb.auth.getSession(); return afterLogin(data.session); }
+        const r = acc.request || {};
+        if (r.status === 'rejected') {
+          clearInterval(S.pendingTimer);
+          authScreen(h('div', { class: 'pending-ico' }, '⛔'), h('h2', { class: 'center' }, 'Entrada recusada'),
+            h('p', { class: 'center muted' }, 'A entrada neste dispositivo foi recusada.'),
+            h('button', { class: 'btn ghost full', onclick: logout }, 'Sair'));
+        } else if (r.status === 'pending') status.textContent = `À espera de aprovação… (código ${r.code})`;
+        else { clearInterval(S.pendingTimer); ensureDevice(); }   // pedido expirou → cria outro
+      } catch (e) { if (!isNetErr(e)) status.textContent = e.message; }
+    }, 3000);
+  }
+  // Convites de listas: só passas a ver a lista depois de aceitares
+  function alertListInvites(force = false) {
+    const list = S.listInvites || [];
+    S.invShown = S.invShown || new Set();
+    const fresh = list.filter((i) => force || !S.invShown.has(i.profile_id));
+    if (!fresh.length || document.querySelector('.modal.inv')) return;
+    fresh.forEach((i) => S.invShown.add(i.profile_id));
+    const body = h('div', { class: 'stack' });
+    const draw = () => {
+      const cur = S.listInvites || [];
+      if (!cur.length) { close(); return; }
+      fill(body, h('p', { class: 'muted small' }, 'Só passas a ver uma lista partilhada depois de a aceitares.'),
+        cur.map((i) => h('div', { class: 'inv-row', style: { '--c': i.color } },
+          h('div', null, h('div', { class: 'dev-name' }, `${i.emoji} ${i.name}`), h('div', { class: 'muted small' }, `${i.from} quer partilhar esta lista contigo`)),
+          h('div', { class: 'row' },
+            h('button', { class: 'btn small ghost', onclick: () => answer(i, false) }, 'Recusar'),
+            h('button', { class: 'btn small', onclick: () => answer(i, true) }, 'Aceitar')))));
+    };
+    const answer = async (i, ok) => {
+      try {
+        await rpc('respond_list_invite', { p_profile: i.profile_id, p_accept: ok });
+        S.listInvites = (S.listInvites || []).filter((x) => x.profile_id !== i.profile_id);
+        toast(ok ? `✅ Agora vês «${i.name}»` : 'Convite recusado');
+        if (ok) { S.profileId = i.profile_id; lsSet(K('profile'), i.profile_id); }
+        draw(); renderBanner(); await loadAll();
+      } catch (e) { toast(e.message, 'err'); }
+    };
+    const close = modal('📨 Convites para listas', body);
+    document.querySelector('#modals .modal-wrap:last-child .modal').classList.add('inv');
+    draw();
+  }
+  // Nos dispositivos já aprovados: "Alguém está a tentar entrar na tua conta"
+  function alertRequests(list) {
+    S.alerted = S.alerted || new Set();
+    for (const r of list) {
+      if (S.alerted.has(r.id)) continue;
+      if (Date.now() - Date.parse(r.created_at) > 15 * 60e3) continue;
+      S.alerted.add(r.id);
+      const answer = async (ok) => {
+        try {
+          const res = await rpc('approve_request', { p_id: r.id, p_approve: ok });
+          close();
+          if (res === 'approved') toast(`✅ «${r.device_name}» aprovado`);
+          else if (res === 'expired') toast('O pedido já tinha expirado.', 'warn');
+          else { toast('⛔ Entrada recusada'); if (!ok) securityHint(); }
+        } catch (e) { toast(e.message, 'err'); }
+      };
+      const close = modal('🛡️ Novo dispositivo', h('div', { class: 'stack center' },
+        h('p', null, 'Alguém está a tentar entrar na ', h('strong', null, 'tua conta'), ' num dispositivo novo:'),
+        h('div', { class: 'dev-card' }, h('div', { class: 'dev-name' }, `💻 ${r.device_name}`), h('div', { class: 'muted small' }, fmtDate(r.created_at))),
+        h('p', { class: 'small muted' }, 'Código no outro ecrã:'),
+        h('div', { class: 'pair-code' }, String(r.code)),
+        h('p', null, h('strong', null, 'Foste tu?')),
+        h('div', { class: 'row center wrap' },
+          h('button', { class: 'btn danger', onclick: () => answer(false) }, '⛔ Não fui eu — bloquear'),
+          h('button', { class: 'btn', onclick: () => answer(true) }, '✅ Fui eu — aprovar'))));
+    }
+  }
+  function securityHint() {
+    modal('🔐 Protege a tua conta', h('div', { class: 'stack' },
+      h('p', null, 'Se não foste tu, alguém sabe a tua password. Muda-a já e liga a verificação em 2 passos.'),
+      h('button', { class: 'btn', onclick: () => { document.querySelector('.modal-wrap:last-child .icon-btn').click(); S.tab = 'definicoes'; render('nav'); } }, 'Ir às Definições')));
   }
 
   async function logout() {
     const n = S.uid ? queueSize() : 0;
     if (n && !(await confirmBox(`Tens ${plural(n, 'alteração offline', 'alterações offline')} por enviar. Se saíres agora, perdem-se. Sair mesmo assim?`, 'Sair', true))) return;
     try { await sb.auth.signOut({ scope: 'local' }); } catch { /* offline */ }
-    if (S.uid) for (const k of ['cache', 'queue', 'news', 'seen', 'profile']) localStorage.removeItem(K(k));
+    if (S.uid) for (const k of ['cache', 'queue', 'news', 'seen', 'profile', 'details']) localStorage.removeItem(K(k));
     location.reload();
   }
 
@@ -525,7 +719,7 @@
         e.preventDefault();
         const n = input.value.trim(); if (!n) return;
         try { await q(sb.from('members').update({ display_name: n }).eq('user_id', S.uid)); close(); await loadAll(); }
-        catch (e2) { toast(e2.message, 'err'); }
+        catch (e2) { toast(e2.code === '23505' ? `Já existe alguém chamado «${n}». Usa outro nome (ex.: com o apelido).` : e2.message, 'err'); }
       } }, h('p', { class: 'muted' }, 'É assim que a outra pessoa te vê na app.'), input, h('button', { class: 'btn', type: 'submit' }, 'Guardar')),
       { onClose: resolve });
       input.focus();
@@ -577,42 +771,84 @@
   function renderBanner() {
     const n = queueSize();
     const b = $('#banner');
+    if (!b) return;
+    const inv = (S.listInvites || []).length;
+    if (inv && online()) {
+      fill(b, h('button', { class: 'banner invite', onclick: () => alertListInvites(true) },
+        `📨 Tens ${plural(inv, 'convite', 'convites')} para ${inv === 1 ? 'uma lista partilhada' : 'listas partilhadas'} — toca para ver`));
+      return;
+    }
     if (!online()) fill(b, h('div', { class: 'banner off' }, `📴 Estás offline. ${n ? `${plural(n, 'alteração guardada', 'alterações guardadas')} — ` : ''}em listas partilhadas, o que fizeres agora vai a votação.`));
     else if (n) fill(b, h('div', { class: 'banner' }, `⏳ A enviar ${plural(n, 'alteração offline', 'alterações offline')}…`));
     else fill(b, );
   }
 
   /* --------------------------------- cartões --------------------------------- */
-  function posterEl(path, title) {
-    const src = imgUrl(path);
-    return src ? h('img', { class: 'poster', src, alt: '', loading: 'lazy' })
-      : h('div', { class: 'poster none' }, h('span', null, '🎬'), h('small', null, title || ''));
+  function posterEl(path, title, big = false) {
+    const src = imgUrl(path, big ? 'w500' : 'w342');
+    if (!src) return h('div', { class: 'poster none' }, h('span', null, '🎬'), h('small', null, title || ''));
+    const img = h('img', {
+      class: 'poster', src, alt: '', loading: big ? 'eager' : 'lazy', decoding: 'async', width: '342', height: '513',
+      srcset: big ? null : `${imgUrl(path, 'w185')} 185w, ${src} 342w`,
+      sizes: big ? null : '(max-width: 420px) 46vw, 180px',
+    });
+    img.addEventListener('load', () => img.classList.add('loaded'), { once: true });
+    img.addEventListener('error', () => img.replaceWith(h('div', { class: 'poster none' }, h('span', null, '🎬'), h('small', null, title || ''))), { once: true });
+    return img;
+  }
+  // Só mexe no DOM se a lista de cartões mudou mesmo
+  function fillGrid(grid, nodes) {
+    const cur = grid.children;
+    if (cur.length === nodes.length && nodes.every((n, i) => cur[i] === n)) return;
+    fill(grid, ...nodes);
+  }
+  // Reutiliza cartões que não mudaram (não volta a desenhar nem a carregar imagens)
+  const cardCache = new Map();
+  function cached(key, sig, build) {
+    const hit = cardCache.get(key);
+    if (hit && hit.sig === sig) return hit.el;
+    const el = build();
+    el.classList.add('enter');
+    el.addEventListener('animationend', () => el.classList.remove('enter'), { once: true });
+    cardCache.set(key, { sig, el });
+    if (cardCache.size > 600) cardCache.delete(cardCache.keys().next().value);
+    return el;
   }
   function starsText(n) { return n ? '★'.repeat(n) + '☆'.repeat(5 - n) : ''; }
   function movieCard(m) {
     const rs = ratingsFor(m).filter((r) => r.stars);
+    const sig = JSON.stringify([m.title, m.status, m.pending, m.poster_path, m.vote_average, m.genres, m.added_by, isShared(m.profile_id), rs.map((r) => [r.user_id, r.stars]), memberName(m.added_by)]);
+    return cached(`m:${m.profile_id}:${m.tmdb_id}`, sig, () => buildMovieCard(m, rs));
+  }
+  function buildMovieCard(m, rs) {
     const open = () => openDetails(m.tmdb_id, m);
     return h('article', { class: `card ${m.pending ? 'pending' : ''} ${m.pending === 'remove' ? 'removing' : ''}`, tabindex: '0', onclick: open, onkeydown: (e) => { if (e.key === 'Enter') open(); } },
-      posterEl(m.poster_path, m.title),
+      h('div', { class: 'poster-wrap' }, posterEl(m.poster_path, m.title),
+        m.vote_average ? h('span', { class: 'score' }, `★ ${m.vote_average}`) : null),
       m.pending ? h('span', { class: 'badge pend' }, m.pending === 'remove' ? '⏳ remoção pendente' : '⏳ pendente') : null,
       h('div', { class: 'card-body' },
         h('h3', null, m.title),
-        h('div', { class: 'meta' }, [year(m.release_date), m.vote_average ? `★ ${m.vote_average}` : ''].filter(Boolean).join(' · ')),
-        h('div', { class: 'genres' }, (m.genres || []).slice(0, 3).map((g) => h('span', { class: 'g' }, g))),
+        h('div', { class: 'meta' }, [year(m.release_date), fmtRuntime(m.runtime)].filter(Boolean).join(' · ')),
+        h('div', { class: 'genres' }, (m.genres || []).slice(0, 2).map((g) => h('span', { class: 'g' }, g))),
         h('div', { class: 'by' }, `${isShared(m.profile_id) ? `por ${memberName(m.added_by)}` : ''}`),
         rs.length ? h('div', { class: 'stars-mini' }, rs.map((r) => h('span', null, `${memberName(r.user_id).slice(0, 10)} ${starsText(r.stars)}`))) : null));
   }
-  function tmdbCard(it, { isNew = false } = {}) {
+  function tmdbCard(it, { isNew = false, ctx = '' } = {}) {
     const inList = S.profileId ? findInProfile(it.id) : null;
+    const sig = JSON.stringify([S.profileId, inList && inList.status, isNew, it.title, it.poster_path]);
+    return cached(`t:${ctx}:${it.id}`, sig, () => buildTmdbCard(it, inList, isNew));
+  }
+  function buildTmdbCard(it, inList, isNew) {
     const open = () => openDetails(it.id, null, it);
     const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
     return h('article', { class: 'card', tabindex: '0', onclick: open, onkeydown: (e) => { if (e.key === 'Enter') open(); } },
-      posterEl(it.poster_path, it.title),
+      h('div', { class: 'poster-wrap' }, posterEl(it.poster_path, it.title),
+        it.vote_average ? h('span', { class: 'score' }, `★ ${it.vote_average}`) : null),
       isNew ? h('span', { class: 'badge new' }, 'NOVO') : null,
       h('div', { class: 'card-body' },
         h('h3', null, it.title),
-        h('div', { class: 'meta' }, [it.release_date ? fmtDay(it.release_date) : '', it.vote_average ? `★ ${it.vote_average}` : ''].filter(Boolean).join(' · ')),
-        h('div', { class: 'genres' }, (it.genres || []).slice(0, 3).map((g) => h('span', { class: 'g' }, g))),
+        h('div', { class: 'meta' }, it.release_date ? fmtDay(it.release_date) : ''),
+        h('div', { class: 'genres' }, (it.genres || []).slice(0, 2).map((g) => h('span', { class: 'g' }, g))),
         h('div', { class: 'card-actions' }, inList
           ? h('span', { class: 'in-list' }, inList.status === 'visto' ? '✅ Já visto' : '🍿 Na lista')
           : [h('button', { class: 'btn small', onclick: stop(() => addMovie(it, 'quero_ver')) }, '＋ Quero ver'),
@@ -622,17 +858,20 @@
   /* -------------------------------- detalhes -------------------------------- */
   async function openDetails(tmdbId, stored, item) {
     const body = h('div', { class: 'details' });
-    let full = S.details.get(tmdbId) || null;
+    let full = S.details.get(tmdbId) || (lsGet(K('details'), {})[tmdbId]) || null;
     const draw = () => {
       const base = findInProfile(tmdbId) || stored || item || {};
       fill(body, ...detailsContent(tmdbId, { ...base, ...(full || {}), _full: !!full }, draw, () => close()));
     };
     const close = modal((stored || item || {}).title || 'Filme', body, { wide: true });
     draw();
-    if (!full && online()) {
+    if (!S.details.has(tmdbId) && online()) {
       try {
         full = await callFn('tmdb', { action: 'details', id: tmdbId });
         S.details.set(tmdbId, full);
+        const dc = lsGet(K('details'), {}); dc[tmdbId] = full;
+        const ks = Object.keys(dc); if (ks.length > 150) for (const k of ks.slice(0, ks.length - 150)) delete dc[k];
+        lsSet(K('details'), dc);
         if (body.isConnected) draw();
         fillMissing(tmdbId, full);
       } catch (e) { if (!isNetErr(e) && body.isConnected) toast(`Detalhes: ${e.message}`, 'warn'); }
@@ -654,7 +893,7 @@
     parts.push(h('div', { class: 'd-hero' },
       back ? h('img', { class: 'd-back', src: back, alt: '' }) : null,
       h('div', { class: 'd-top' },
-        posterEl(d.poster_path, d.title),
+        posterEl(d.poster_path, d.title, true),
         h('div', { class: 'd-info' },
           h('h2', null, d.title),
           d.original_title && d.original_title !== d.title ? h('div', { class: 'muted small' }, d.original_title) : null,
@@ -757,7 +996,32 @@
     const count = h('span', { class: 'muted small' });
     const grid = h('div', { class: 'grid' });
     const toolbar = h('div', { class: 'toolbar' }, text, genre, sort, random, count);
-    const root = h('section', { class: 'view' }, toolbar, grid);
+    const hero = h('div', { class: 'hero' });
+    const root = h('section', { class: 'view' }, hero, toolbar, grid);
+    let heroKey = '';
+    function drawHero() {
+      const p = curProfile();
+      const all = viewMovies(S.profileId);
+      const toSee = all.filter((m) => m.status === 'quero_ver').length;
+      const seenL = all.filter((m) => m.status === 'visto');
+      const mins = seenL.reduce((n, m) => n + (m.runtime || 0), 0);
+      const withBack = all.filter((m) => m.status === status && m.backdrop_path);
+      const key = JSON.stringify([p.id, p.name, p.emoji, toSee, seenL.length, mins, withBack.length, isShared(p.id)]);
+      if (key === heroKey) return;
+      heroKey = key;
+      const pick = withBack.length ? withBack[Math.floor(Math.random() * withBack.length)] : null;
+      const back = pick ? imgUrl(pick.backdrop_path, 'w1280') : null;
+      const members = profileMemberIds(p.id).map(memberName);
+      fill(hero,
+        back ? h('img', { class: 'hero-back', src: back, alt: '', decoding: 'async' }) : null,
+        h('div', { class: 'hero-in' },
+          h('div', { class: 'hero-title' }, h('span', { class: 'hero-emoji' }, p.emoji), h('h1', null, p.name)),
+          h('div', { class: 'hero-sub' }, isShared(p.id) ? `👥 ${members.join(' & ')}` : '🔒 Lista privada'),
+          h('div', { class: 'stats' },
+            h('div', { class: `stat ${status === 'quero_ver' ? 'on' : ''}` }, h('b', null, toSee), h('span', null, 'por ver')),
+            h('div', { class: `stat ${status === 'visto' ? 'on' : ''}` }, h('b', null, seenL.length), h('span', null, plural(seenL.length, 'visto', 'vistos').replace(/^\d+ /, ''))),
+            mins ? h('div', { class: 'stat' }, h('b', null, `${Math.round(mins / 60)}h`), h('span', null, 'vistas')) : null)));
+    }
     function filtered() {
       if (!S.profileId) return [];
       const t = text.value.trim().toLowerCase();
@@ -778,8 +1042,9 @@
     const v = {
       root,
       update() {
-        if (!S.profileId) { toolbar.hidden = true; fill(grid, noProfileBox()); return; }
-        toolbar.hidden = false;
+        if (!S.profileId) { toolbar.hidden = true; hero.hidden = true; fill(grid, noProfileBox()); return; }
+        toolbar.hidden = false; hero.hidden = false;
+        drawHero();
         const all = viewMovies(S.profileId).filter((m) => m.status === status);
         const gs = [...new Set(all.flatMap((m) => m.genres || []))].sort((a, b) => a.localeCompare(b, 'pt'));
         const sel = genre.value;
@@ -787,10 +1052,12 @@
         genre.value = gs.includes(sel) ? sel : '';
         const list = filtered();
         count.textContent = plural(list.length, 'filme', 'filmes');
-        fill(grid, ...(list.length ? list.map(movieCard) : [h('div', { class: 'empty' },
-          all.length ? 'Nenhum filme com estes filtros.'
-            : status === 'quero_ver' ? h('p', null, 'A lista está vazia. Vai a 🆕 Novidades ou 🔍 Pesquisar e adiciona filmes!')
-              : h('p', null, 'Ainda não marcaram nenhum filme como visto.'))]));
+        fillGrid(grid, (list.length ? list.map(movieCard) : [h('div', { class: 'empty' },
+          all.length ? h('p', null, '🔎 Nenhum filme com estes filtros.')
+            : status === 'quero_ver'
+              ? [h('div', { class: 'empty-ico' }, '🍿'), h('h3', null, 'A lista está vazia'), h('p', null, 'Adiciona filmes a partir das novidades ou da pesquisa.'),
+                 h('div', { class: 'row center wrap' }, h('button', { class: 'btn', onclick: () => { S.tab = 'novidades'; render('nav'); } }, '🆕 Ver novidades'), h('button', { class: 'btn ghost', onclick: () => { S.tab = 'pesquisar'; render('nav'); } }, '🔍 Pesquisar'))]
+              : [h('div', { class: 'empty-ico' }, '🎞️'), h('h3', null, 'Ainda nada visto'), h('p', null, 'Quando marcarem um filme como visto, aparece aqui.')])]));
       },
     };
     return v;
@@ -802,14 +1069,14 @@
       update() {
         const seen = new Set(lsGet(K('seen'), []));
         const sec = (title, items) => h('div', { class: 'news-sec' }, h('h2', null, title),
-          h('div', { class: 'grid' }, items.map((it) => tmdbCard(it, { isNew: !seen.has(it.id) }))));
+          h('div', { class: 'grid' }, items.map((it) => tmdbCard(it, { isNew: !seen.has(it.id), ctx: title }))));
         const has = S.news.now_playing.length || S.news.upcoming.length;
         fill(root, 
           h('div', { class: 'toolbar' },
             h('button', { class: 'btn ghost', onclick: () => loadNews(true), disabled: !online() }, '🔄 Atualizar'),
             h('span', { class: 'muted small' }, S.news.at ? `Atualizado: ${fmtDate(S.news.at)}` : ''),
             S.profileId ? h('span', { class: 'muted small' }, `A adicionar a: ${curProfile().emoji} ${curProfile().name}`) : null),
-          !has ? h('div', { class: 'empty' }, online() ? 'A carregar novidades…' : '📴 Sem internet — as novidades aparecem quando estiveres online.') : null,
+          !has ? (online() ? h('div', { class: 'grid' }, Array.from({ length: 10 }, () => h('div', { class: 'card skel' }, h('div', { class: 'poster' }), h('div', { class: 'card-body' }, h('i'), h('i'))))) : h('div', { class: 'empty' }, '📴 Sem internet — as novidades aparecem quando estiveres online.')) : null,
           S.news.now_playing.length ? sec('🎟️ Nos cinemas em Portugal', S.news.now_playing) : null,
           S.news.upcoming.length ? sec('📅 Estreias brevemente', S.news.upcoming) : null,
           tmdbCredit());
@@ -838,7 +1105,7 @@
       } catch (e) { msg.textContent = isNetErr(e) ? '📴 Sem internet.' : e.message; }
     }
     const root = h('section', { class: 'view' }, h('div', { class: 'toolbar' }, input), msg, results, tmdbCredit());
-    const v = { root, update() { fill(results, ...items.map((it) => tmdbCard(it))); } };
+    const v = { root, update() { fillGrid(results, items.map((it) => tmdbCard(it, { ctx: 'search' }))); } };
     setTimeout(() => input.focus(), 50);
     return v;
   }
@@ -917,10 +1184,13 @@
           card('👤 O meu nome', h('form', { class: 'row', onsubmit: async (e) => {
             e.preventDefault(); const n = name.value.trim(); if (!n) return;
             try { await q(sb.from('members').update({ display_name: n }).eq('user_id', S.uid)); await loadAll(); toast('Nome guardado'); }
-            catch (e2) { toast(isNetErr(e2) ? 'Precisas de internet.' : e2.message, 'err'); }
-          } }, name, h('button', { class: 'btn', type: 'submit' }, 'Guardar')), h('p', { class: 'muted small' }, `Conta: ${accountLabel(S.email)}`)),
+            catch (e2) { toast(isNetErr(e2) ? 'Precisas de internet.' : e2.code === '23505' ? `Já existe alguém chamado «${n}». Usa outro nome.` : e2.message, 'err'); }
+          } }, name, h('button', { class: 'btn', type: 'submit' }, 'Guardar')), h('p', { class: 'muted small' }, `Nome de utilizador: ${S.username || accountLabel(S.email)} — é com ele que os outros te encontram para partilhar listas.`)),
+          S.isAdmin ? card('👑 Administração', adminBox()) : null,
+          card('📱 Dispositivos com acesso', devicesBox()),
           card('🔐 Verificação em 2 passos', securityBox()),
           card('🔑 Mudar password', passwordForm()),
+          card('📜 Atividade de segurança', activityBox()),
           card('🔄 Sincronização', syncBox()),
           card('ℹ️ Sobre e aviso legal', aboutBox()),
           h('button', { class: 'btn danger full', onclick: logout }, '🚪 Terminar sessão neste dispositivo'));
@@ -951,6 +1221,90 @@
           h('li', null, 'A app não é afiliada, patrocinada nem aprovada pela TMDB, JustWatch, YouTube, nem por nenhum serviço de streaming ou estúdio.'),
           h('li', null, 'O acesso é restrito a contas convidadas. Não são recolhidos dados de mais ninguém e não são partilhados com terceiros.'),
           h('li', null, 'Se és titular de direitos e queres que algum conteúdo seja retirado, abre um pedido (issue) no repositório do GitHub e será removido.'))));
+  }
+  function activityBox() {
+    const box = h('div', { class: 'stack' }, h('p', { class: 'muted' }, 'A carregar…'));
+    (async () => {
+      let ev;
+      try { ev = await q(sb.from('security_events').select('id,kind,detail,created_at').order('created_at', { ascending: false }).limit(25)); }
+      catch { fill(box, h('p', { class: 'muted' }, '📴 Precisas de internet.')); return; }
+      const ico = { dispositivo: '📱', alerta: '🚨', bloqueio: '⛔', convite: '🎟️', convite_lista: '📨', lista: '👥', admin: '👑', conta: '🎉' };
+      fill(box, ev.length ? ev.map((e) => h('div', { class: `act ${e.kind}` }, h('span', { class: 'act-ico' }, ico[e.kind] || '•'),
+        h('div', null, h('div', null, e.detail), h('div', { class: 'muted tiny' }, fmtDate(e.created_at)))))
+        : h('p', { class: 'muted small' }, 'Ainda não há atividade.'),
+        h('p', { class: 'muted tiny' }, 'Se vires algo que não reconheces (ex.: 🚨 tentativa de entrada), muda a password e revê os dispositivos.'));
+    })();
+    return box;
+  }
+  function adminBox() {
+    const box = h('div', { class: 'stack' }, h('p', { class: 'muted' }, 'A carregar…'));
+    const draw = async () => {
+      let invites, people;
+      try {
+        [invites, people] = await Promise.all([
+          q(sb.from('invites').select('id,note,created_at,expires_at,used_by,used_at,revoked').order('created_at', { ascending: false }).limit(30)),
+          rpc('admin_members'),
+        ]);
+      } catch { fill(box, h('p', { class: 'muted' }, '📴 Precisas de internet.')); return; }
+      const note = h('input', { placeholder: 'Para quem? (opcional, ex.: Rui)', maxlength: '60' });
+      const active = invites.filter((i) => !i.used_by && !i.revoked && Date.parse(i.expires_at) > Date.now());
+      fill(box,
+        h('p', { class: 'muted small' }, 'Cria um convite e envia o código à pessoa. Ela abre a app, carrega em «Tenho um convite» e cria a conta. Cada código serve uma vez e expira em 7 dias.'),
+        h('div', { class: 'row' }, note, h('button', { class: 'btn', onclick: async () => {
+          try {
+            const code = await rpc('create_invite', { p_note: note.value });
+            const msg = `Convite para a app Filmes 🎬\n1) Abre https://igordator.github.io/filmes/\n2) Carrega em «Tenho um convite»\n3) Código: ${code}\n(serve uma vez e expira em 7 dias)`;
+            modal('🎟️ Convite criado', h('div', { class: 'stack center' },
+              h('p', null, 'Envia este código à pessoa. ', h('strong', null, 'Só aparece agora'), ' — não fica guardado em lado nenhum.'),
+              h('div', { class: 'invite-code' }, code),
+              h('div', { class: 'row center wrap' },
+                h('button', { class: 'btn', onclick: async () => { try { await navigator.clipboard.writeText(msg); toast('📋 Mensagem copiada'); } catch { toast('Não deu para copiar — copia à mão.', 'warn'); } } }, '📋 Copiar mensagem'),
+                navigator.share ? h('button', { class: 'btn ghost', onclick: () => navigator.share({ text: msg }).catch(() => {}) }, '📤 Partilhar') : null)));
+            draw();
+          } catch (e) { toast(e.message, 'err'); }
+        } }, 'Criar convite')),
+        active.length ? h('div', { class: 'stack' }, h('div', { class: 'lbl' }, `Convites ativos (${active.length})`),
+          active.map((i) => h('div', { class: 'dev-row' },
+            h('div', null, h('div', { class: 'dev-name' }, `🎟️ ${i.note || 'Convite'}`), h('div', { class: 'muted tiny' }, `Criado ${fmtDate(i.created_at)} · expira ${fmtDate(i.expires_at)}`)),
+            h('button', { class: 'btn small danger ghost', onclick: async () => { try { await rpc('revoke_invite', { p_id: i.id }); toast('Convite cancelado'); draw(); } catch (e) { toast(e.message, 'err'); } } }, 'Cancelar')))) : null,
+        h('div', { class: 'lbl' }, `Pessoas na app (${people.length})`),
+        people.map((m) => h('div', { class: 'dev-row' },
+          h('div', null, h('div', { class: 'dev-name' }, m.display_name || m.username, m.is_admin ? h('span', { class: 'tag' }, 'admin') : null),
+            h('div', { class: 'muted tiny' }, `@${m.username || '?'} · ${plural(m.devices, 'dispositivo', 'dispositivos')} · desde ${fmtDate(m.created_at)}`)),
+          m.user_id === S.uid ? null : h('button', { class: 'btn small danger ghost', onclick: async () => {
+            if (!(await confirmBox(`Tirar ${m.display_name || m.username} da app? Perde o acesso a tudo de imediato.`, 'Tirar da app', true))) return;
+            try { await rpc('remove_member', { p_user: m.user_id }); toast('Pessoa removida'); draw(); } catch (e) { toast(e.message, 'err'); }
+          } }, 'Tirar'))));
+    };
+    draw();
+    return box;
+  }
+  function devicesBox() {
+    const box = h('div', { class: 'stack' }, h('p', { class: 'muted' }, 'A carregar…'));
+    (async () => {
+      let list;
+      try { list = await q(sb.from('devices').select('id,name,created_at,last_used').order('last_used', { ascending: false })); }
+      catch { fill(box, h('p', { class: 'muted' }, '📴 Precisas de internet para ver os dispositivos.')); return; }
+      fill(box,
+        h('p', { class: 'muted small' }, 'Saber a tua password não chega para entrar: um dispositivo novo tem de ser aprovado aqui, num destes.'),
+        list.map((d) => {
+          const me = d.id === S.deviceId;
+          return h('div', { class: `dev-row ${me ? 'me' : ''}` },
+            h('div', null, h('div', { class: 'dev-name' }, `${/iPhone|Android|iPad/.test(d.name) ? '📱' : '💻'} ${d.name}`, me ? h('span', { class: 'tag' }, 'este') : null),
+              h('div', { class: 'muted tiny' }, `Aprovado ${fmtDate(d.created_at)} · último uso ${fmtDate(d.last_used)}`)),
+            h('button', { class: 'btn small danger ghost', onclick: async () => {
+              if (!(await confirmBox(me ? 'Tirar o acesso a ESTE dispositivo? Vais sair e, para voltar, tens de o aprovar noutro.' : `Tirar o acesso a «${d.name}»? Fica bloqueado de imediato.`, 'Tirar acesso', true))) return;
+              try { await rpc('remove_device', { p_id: d.id }); toast('Acesso removido'); if (me) logout(); else S.views.definicoes.update(); }
+              catch (e) { toast(e.message, 'err'); }
+            } }, 'Tirar acesso'));
+        }),
+        list.length > 1 ? h('button', { class: 'btn ghost', onclick: async () => {
+          if (!(await confirmBox('Tirar o acesso a todos os outros dispositivos? Só este continua a funcionar.', 'Tirar a todos', true))) return;
+          try { const n = await rpc('remove_other_devices'); await sb.auth.signOut({ scope: 'others' }).catch(() => {}); toast(`🛡️ ${plural(n, 'dispositivo removido', 'dispositivos removidos')}`); S.views.definicoes.update(); }
+          catch (e) { toast(e.message, 'err'); }
+        } }, '🛡️ Tirar acesso a todos os outros') : null);
+    })();
+    return box;
   }
   function securityBox() {
     const box = h('div', { class: 'stack' }, h('p', { class: 'muted' }, 'A carregar…'));
@@ -1052,6 +1406,8 @@
     return h('form', { class: 'stack', onsubmit: async (e) => {
       e.preventDefault();
       if (p1.value.length < 10) return toast('A password tem de ter pelo menos 10 caracteres.', 'warn');
+      if ([/[a-z]/, /[A-Z]/, /[0-9]/, /[^A-Za-z0-9]/].filter((r) => r.test(p1.value)).length < 2) return toast('Mistura pelo menos dois tipos: letras, maiúsculas, números ou símbolos.', 'warn');
+      if (S.username && p1.value.toLowerCase().includes(S.username)) return toast('A password não pode conter o teu nome de utilizador.', 'warn');
       if (p1.value !== p2.value) return toast('As passwords não são iguais.', 'warn');
       const { error } = await sb.auth.updateUser({ password: p1.value });
       if (error) return toast(isNetErr(error) ? 'Precisas de internet.' : error.message, 'err');
@@ -1098,16 +1454,34 @@
       fill(colorRow, ...COLORS.map((c) => h('button', { type: 'button', class: `swatch ${c === color ? 'on' : ''}`, style: { background: c }, 'aria-label': `Cor ${c}`, onclick: () => { color = c; drawPick(); } })));
     };
     drawPick();
-    const others = D().members.filter((m) => m.user_id !== S.uid);
-    const wasShared = (uid) => !!p && D().pm.some((x) => x.profile_id === p.id && x.user_id === uid);
-    const share = new Map(others.map((m) => [m.user_id, wasShared(m.user_id)]));
-    const shareBox = others.length
-      ? h('div', { class: 'stack' },
-        others.map((m) => h('label', { class: 'switch-row' },
-          h('input', { type: 'checkbox', checked: share.get(m.user_id), onchange: (e) => share.set(m.user_id, e.target.checked) }),
-          h('span', null, `Partilhar com ${m.display_name || 'a outra pessoa'}`))),
-        h('p', { class: 'muted small' }, '👥 Partilhado: os dois podem mexer a qualquer altura — mesmo que o outro esteja desligado — e as alterações aparecem logo aos dois. O que for feito sem internet vai a votação. 🔒 Privado: só tu vês.'))
-      : h('p', { class: 'muted small' }, 'Ainda não há mais ninguém na app com quem partilhar (a outra pessoa tem de entrar pelo menos uma vez).');
+    const shareInput = h('input', { placeholder: 'Nome de utilizador (ex.: mariana)', autocapitalize: 'none', spellcheck: 'false', maxlength: '30' });
+    const peopleBox = h('div', { class: 'stack' });
+    const drawPeople = () => {
+      if (isNew) { fill(peopleBox, h('p', { class: 'muted small' }, 'Depois de criares a lista, podes partilhá-la aqui.')); return; }
+      const acc = profileMemberIds(p.id).filter((u) => u !== S.uid);
+      const pen = pendingMemberIds(p.id);
+      fill(peopleBox,
+        acc.concat(pen).map((u) => h('div', { class: 'dev-row' },
+          h('div', null, h('div', { class: 'dev-name' }, memberName(u), pen.includes(u) ? h('span', { class: 'tag warn' }, 'à espera') : null),
+            h('div', { class: 'muted tiny' }, pen.includes(u) ? 'Ainda não aceitou o convite' : 'Pode ver e mexer nesta lista')),
+          h('button', { type: 'button', class: 'btn small danger ghost', onclick: async () => {
+            try { await rpc('set_profile_share', { p_profile: p.id, p_user: u, p_shared: false }); await loadAll(); drawPeople(); toast('Partilha removida'); }
+            catch (e) { toast(e.message, 'err'); }
+          } }, 'Tirar'))),
+        h('div', { class: 'row' }, shareInput, h('button', { type: 'button', class: 'btn', onclick: async () => {
+          const u = shareInput.value.trim().toLowerCase();
+          if (!u) return;
+          if (!online()) return toast('Precisas de internet.', 'warn');
+          try {
+            const r = await rpc('share_with_username', { p_profile: p.id, p_username: u });
+            toast(r === 'already' ? 'Essa pessoa já está na lista.' : `📨 Convite enviado a ${u}`);
+            shareInput.value = ''; await loadAll(); drawPeople();
+          } catch (e) { toast(e.message, 'err'); }
+        } }, 'Partilhar')),
+        h('p', { class: 'muted small' }, '👥 Partilhada: todos podem mexer a qualquer altura — mesmo que os outros estejam desligados — e as alterações aparecem logo a todos. O que for feito sem internet vai a votação. A outra pessoa tem de aceitar o convite. 🔒 Sem ninguém: só tu vês.'));
+    };
+    drawPeople();
+    const shareBox = peopleBox;
     const save = h('button', { class: 'btn', type: 'submit' }, isNew ? 'Criar lista' : 'Guardar');
     const form = h('form', { class: 'stack', onsubmit: async (e) => {
       e.preventDefault();
@@ -1119,7 +1493,6 @@
         let id = p && p.id;
         if (isNew) id = await rpc('create_profile', { p_name: n, p_emoji: emoji, p_color: color });
         else await rpc('update_profile', { p_profile: id, p_name: n, p_emoji: emoji, p_color: color });
-        for (const [uid, on] of share) if (on !== wasShared(uid)) await rpc('set_profile_share', { p_profile: id, p_user: uid, p_shared: on });
         S.profileId = id; lsSet(K('profile'), id);
         close(); await loadAll();
         toast(isNew ? '✨ Lista criada' : 'Lista guardada');
@@ -1143,7 +1516,18 @@
   /* --------------------------------- arranque --------------------------------- */
   async function boot() {
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
-    const { data } = await sb.auth.getSession();
+    // Sem internet: abre com o que está guardado no dispositivo, mesmo que a sessão já tenha expirado
+    // (renova-se sozinha quando voltar a internet).
+    if (!online()) {
+      const raw = lsGet('filmes-auth', null);
+      const u = raw && (raw.user || (raw.currentSession && raw.currentSession.user));
+      if (u && u.id) {
+        S.uid = u.id; S.email = u.email;
+        if (loadCache()) return enterApp();
+      }
+    }
+    let data;
+    try { ({ data } = await sb.auth.getSession()); } catch { data = {}; }
     if (!data.session) return showLogin();
     afterLogin(data.session);
   }

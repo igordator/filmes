@@ -5,6 +5,7 @@ Não é concedida nenhuma licença de cópia, modificação ou redistribuição.
 
 Componentes de terceiros, com as suas próprias licenças:
 - vendor/supabase.js — supabase-js, licença MIT (ver vendor/LICENSE-supabase-js.txt)
+- fonts/inter.woff2 — fonte Inter, SIL Open Font License 1.1 (ver fonts/LICENSE-Inter-OFL.txt)
 
 Dados e imagens de filmes: TMDB (https://www.themoviedb.org).
 This product uses the TMDB API but is not endorsed or certified by TMDB.

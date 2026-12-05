@@ -15,5 +15,6 @@ O acesso é restrito a contas convidadas.
 - Dados e imagens: [TMDB](https://www.themoviedb.org) — *This product uses the TMDB API but is not endorsed or certified by TMDB.*
 - Onde ver: [JustWatch](https://www.justwatch.com), através do TMDB.
 - [supabase-js](https://github.com/supabase/supabase-js) — licença MIT (`vendor/LICENSE-supabase-js.txt`).
+- Fonte [Inter](https://rsms.me/inter/) — SIL Open Font License 1.1 (`fonts/LICENSE-Inter-OFL.txt`).
 
 Código: todos os direitos reservados (ver `LICENSE`).

@@ -49,7 +49,7 @@ Em baixo tem de aparecer a lista com os dois emails.
 
 ---
 
-## Parte 3 — Publicar as 3 funções do servidor
+## Parte 3 — Publicar as funções do servidor
 
 Para **cada** uma das três: **Edge Functions** → **Deploy a new function** → **Via Editor**:
 
@@ -58,6 +58,8 @@ Para **cada** uma das três: **Edge Functions** → **Deploy a new function** �
 | `email-code` | `supabase/functions/email-code/index.ts` |
 | `tmdb` | `supabase/functions/tmdb/index.ts` |
 | `keepalive` | `supabase/functions/keepalive/index.ts` |
+| `signup` | `supabase/functions/signup/index.ts` — para pessoas novas criarem conta com **convite** |
+| `login` | `supabase/functions/login/index.ts` — entrada segura (bloqueia depois de 10 passwords erradas) |
 
 1. Escreve o nome, apaga o código de exemplo, cola o ficheiro todo → **Deploy function**.
 2. Depois de publicada, abre a função → **Details** / **Settings** → desliga
@@ -88,6 +90,7 @@ Se der erro a falar de `pg_cron` ou `pg_net`: vai a **Database** → **Extension
 
 **No PC (Chrome ou Edge):** abre o endereço → ícone de instalar na barra de endereço → **Instalar**.
 **No iPhone (Safari):** abre o endereço → botão **Partilhar** → **Adicionar ao ecrã principal**.
+**No Android (Chrome):** abre o endereço → **⋮** (canto superior direito) → **Instalar app** (ou "Adicionar ao ecrã principal").
 
 Primeira entrada:
 1. Nome de utilizador (ou email) + password.
@@ -101,9 +104,51 @@ Primeira entrada:
 
 ---
 
+
+## 🔒 Bloqueio depois de 10 passwords erradas
+
+- 10 passwords erradas em 15 min → a conta fica **bloqueada 15 min** (se voltar a acontecer no mesmo dia: 30 min, 1 h… até 24 h).
+- 30 falhas a partir da mesma ligação → essa ligação fica bloqueada 1 h.
+- Aparece um aviso na 📜 Atividade de segurança da conta.
+
+Para ninguém conseguir contornar o contador (falando diretamente com o Supabase), liga esta regra **por esta ordem**:
+1. Corre o `01-base-de-dados.sql` novo e publica a função **`login`** (com "Verify JWT" desligado).
+2. Carrega a app nova para o GitHub e confirma que consegues entrar.
+3. Só depois: Supabase → **Authentication** → **Hooks** → **Custom Access Token** → **Postgres** →
+   schema **public** → função **hook_access_token** → **Enable / Save**.
+
+⚠️ Se depois disto ninguém conseguir entrar: desliga o hook no mesmo sítio (volta tudo a funcionar) e diz-me o erro.
+💡 Recomendado: **Authentication** → **Rate Limits** → sobe "Sign-ins" para 150 por 5 min (todas as entradas passam agora pelo servidor da função).
+
+## 👑 Convidar mais pessoas
+
+1. Torna-te administrador: **SQL Editor** → cola `supabase/06-admin.sql` → **Run** (uma vez só).
+2. Publica a função **`signup`** (Parte 3) e desliga-lhe o "Verify JWT".
+3. Na app → ⚙️ **Definições** → **👑 Administração** → **Criar convite** → **Copiar mensagem** e envia à pessoa.
+4. A pessoa abre a app → **🎟️ Tenho um convite** → escreve o código, o nome, um nome de utilizador e uma password forte.
+
+- Cada código serve **uma vez** e expira em **7 dias**. Podes cancelar convites e tirar pessoas da app no mesmo sítio.
+- Ninguém vê a lista de todas as pessoas da app (só tu, o administrador).
+- Não pode haver dois nomes de utilizador iguais nem dois nomes iguais (ex.: «Rui» e «rui»).
+- Para partilhar uma lista: ✏️ na lista → escreve o **nome de utilizador** da pessoa → **Partilhar**.
+  A pessoa recebe um convite e **só vê a lista depois de aceitar**.
+
+## 🛡️ Dispositivos aprovados (segurança extra)
+
+Saber o nome de utilizador e a password **não chega** para entrar:
+- O **primeiro** dispositivo onde cada conta entra fica aprovado automaticamente.
+- Num dispositivo **novo**, a app fica à espera e mostra um **código**. No dispositivo já aprovado aparece
+  "🛡️ Alguém está a tentar entrar na tua conta — Foste tu?" com o mesmo código → **Aprovar** ou **Bloquear**.
+- Se tiveres a verificação em 2 passos ligada, entrar com o código também aprova o dispositivo.
+- Em ⚙️ Definições → **Dispositivos com acesso** vês todos e podes tirar o acesso a qualquer um (fica bloqueado na hora).
+- Perdeste todos os dispositivos? Corre `supabase/05-repor-dispositivos.sql` (troca o email) e entra logo a seguir.
+
+💡 Entra primeiro no dispositivo que usas mais (ex.: o PC). Depois aprova o iPhone a partir dele.
+
 ## Como funciona
 
-- **Listas:** qualquer um cria as que quiser. 🔒 privada = só tu vês. 👥 partilhada = os dois veem e mexem.
+- **Listas:** qualquer um cria as que quiser. 🔒 privada = só tu vês. 👥 partilhada = todos os membros veem e mexem (depois de aceitarem o convite).
+- **📜 Atividade de segurança** (Definições): novos dispositivos, tentativas de entrada, bloqueios, convites e partilhas.
 - **Online:** numa lista partilhada, o que um muda aparece logo ao outro — mesmo que o outro esteja desligado (vê quando abrir).
 - **Offline:** a app abre e funciona sem internet. O que mudares fica guardado no dispositivo:
   - lista privada → é aplicado assim que voltares a ter internet;
@@ -116,6 +161,9 @@ Primeira entrada:
 | Problema | Solução |
 |---|---|
 | "Esta conta não tem acesso" | Corre outra vez `02-membros.sql` |
+| "Entra através da app Filmes" ao entrar | O hook está ligado mas a função `login` não está publicada (ou a app é a antiga). Publica-a / atualiza a app, ou desliga o hook |
+| Conta bloqueada e és mesmo tu | Espera o tempo indicado, ou no SQL Editor: `delete from public.login_locks;` |
+| Fiquei à espera de aprovação e não tenho outro dispositivo | Corre `supabase/05-repor-dispositivos.sql` com o teu email e entra logo a seguir |
 | Perdi o telemóvel com a app autenticadora | Supabase → Authentication → Users → a conta → **MFA factors** → apaga o fator. Entras só com a password e voltas a ligar. |
 | Não chega o código por email | Vê o spam; confirma o `BREVO_API_KEY` e que o remetente `filmes.fpu@gmail.com` está verificado no Brevo; usa a app autenticadora |
 | Novidades/pesquisa dão erro | Confirma o `TMDB_TOKEN` nos Secrets e que a função `tmdb` tem "Verify JWT" desligado |
