@@ -45,6 +45,7 @@ Em baixo tem de aparecer a lista com os dois emails.
 | Nome (exatamente assim) | Valor | Obrigatório? |
 |---|---|---|
 | `TMDB_TOKEN` | o **API Read Access Token** da TMDB (o comprido, começa por `eyJ…`) | ✅ Sim |
+| `MDBLIST_KEY` | a **API key** do MDBList (mdblist.com → entrar → Preferences → API Access) — dá as notas Tomatometer e Popcornmeter do Rotten Tomatoes | Não (sem ela, as notas não aparecem) |
 | `BREVO_API_KEY` | a chave de API do Brevo (começa por `xkeysib-…`) | Só se alguém quiser **códigos por email**. Sem isto, tudo o resto funciona. |
 
 ---

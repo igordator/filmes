@@ -207,6 +207,16 @@ window.FILMES_I18N = {
       'Uma lista junta os filmes que querem ver e os que já viram. Qualquer um pode criar as listas que quiser (ex.: «Nós dois», «Só eu», «Terror») e escolher se a partilha ou não.': 'A list holds the movies you want to watch and the ones you\'ve seen. Anyone can create as many lists as they like (e.g. "Us two", "Just me", "Horror") and choose whether to share them.',
       'Nome': 'Name', 'Ícone': 'Icon', 'Cor': 'Colour', 'Apagar lista': 'Delete list', 'Lista apagada': 'List deleted', '🗑️ Apagar lista': '🗑️ Delete list', '✨ Nova lista': '✨ New list',
       'Confirmar ': 'Confirm',
+      // a meio / desisti / notas
+      '⏸️ Parei a meio': '⏸️ Stopped halfway', '🚫 Desisti deste filme': '🚫 I gave up on this movie', 'Até onde aguentaste? (opcional)': 'How far did you get? (optional)',
+      'Horas': 'Hours', 'Minutos': 'Minutes', 'Tempo do filme': 'Movie time', 'Sem tempo': 'No time', 'Esse tempo não parece certo.': 'That time doesn\'t look right.',
+      'Escreve até onde viste.': 'Enter how far you watched.', '🚫 Marcado como «desisti»': '🚫 Marked as "gave up"', '🚫 Desisti': '🚫 Gave up', '⏳ 🚫 Desisti': '⏳ 🚫 Gave up',
+      '⏸️ A meio': '⏸️ Halfway', 'a meio': 'halfway', '⏸️ Continuar a ver': '⏸️ Continue watching',
+      '⏸️ Parei a meio…': '⏸️ Stopped halfway…', '🚫 Desisti…': '🚫 Gave up…', '✅ Acabei de ver': '✅ Finished it', '⏱️ Mudar o tempo': '⏱️ Change the time',
+      '⏸️ Afinal vou continuar': '⏸️ I\'ll keep watching after all', '⏸️ Estou a meio…': '⏸️ I\'m halfway…', '🚫 Vi e desisti…': '🚫 Watched and gave up…',
+      'Nota média no TMDB': 'Average rating on TMDB', 'Tomatometer (críticos) — Rotten Tomatoes': 'Tomatometer (critics) — Rotten Tomatoes',
+      'Popcornmeter (público) — Rotten Tomatoes': 'Popcornmeter (audience) — Rotten Tomatoes', 'Notas Tomatometer e Popcornmeter:': 'Tomatometer and Popcornmeter scores:',
+      ', através do': ', via',
       // tutorial
       '🎬 Bem-vindo à Filmes!': '🎬 Welcome to Filmes!',
       'Um passeio rápido pelo essencial — menos de um minuto. Podes saltar quando quiseres.': 'A quick tour of the essentials — less than a minute. You can skip it any time.',
@@ -266,8 +276,6 @@ window.FILMES_I18N = {
       'O código por email não está ligado nesta conta.': 'Email codes aren\'t turned on for this account.', 'A TMDB não respondeu. Tenta daqui a pouco.': 'TMDB didn\'t respond. Try again shortly.',
     },
     patterns: [
-      // tempo
-      ['${a}h ${b}min', '{1}h {2}min'],
       // fila offline / ações
       ['➕ Adicionar «${t}» a Vistos', '➕ Add "{1}" to Watched'], ['➕ Adicionar «${t}» a Quero ver', '➕ Add "{1}" to Want to watch'],
       ['✅ Marcar «${t}» como visto', '✅ Mark "{1}" as watched'], ['↩️ Pôr «${t}» de volta em Quero ver', '↩️ Put "{1}" back in Want to watch'],
@@ -335,6 +343,17 @@ window.FILMES_I18N = {
       ['Utilizador ou password errados. Atenção: mais ${n} tentativas erradas bloqueiam a conta.', 'Wrong username or password. Careful: {1} more wrong attempts lock the account.'],
       ['Código errado. Restam ${n} tentativa(s).', 'Wrong code. {1} attempt(s) left.'],
       ['O Supabase recusou a entrada: ${m}', 'Supabase refused the sign-in: {1}'],
+      // a meio / desisti
+      ['Até onde viste «${t}»?', 'How far did you watch "{1}"?'],
+      ['Já passou o fim do filme (${r}).', 'That\'s past the end of the movie ({1}).'],
+      ['${p}% do filme · faltam ${t}', '{1}% of the movie · {2} left'],
+      ['⏸️ Guardado: paraste aos ${t}', '⏸️ Saved: you stopped at {1}'],
+      ['⏸️ A meio — parei aos ${t}', '⏸️ Halfway — stopped at {1}'], ['🚫 Desisti aos ${t}', '🚫 Gave up at {1}'],
+      ['${a} de ${b} · ${p}% · faltam ${c}', '{1} of {2} · {3}% · {4} left'], ['${a} de ${b} · ${p}%', '{1} of {2} · {3}%'],
+      ['➕ Adicionar «${t}» — ⏸️ parei aos ${a}', '➕ Add "{1}" — ⏸️ stopped at {2}'], ['➕ Adicionar «${t}» — ⏸️ parei', '➕ Add "{1}" — ⏸️ stopped halfway'],
+      ['➕ Adicionar «${t}» — 🚫 desisti aos ${a}', '➕ Add "{1}" — 🚫 gave up at {2}'], ['➕ Adicionar «${t}» — 🚫 desisti', '➕ Add "{1}" — 🚫 gave up'],
+      ['⏸️ «${t}»: parei aos ${a}', '⏸️ "{1}": stopped at {2}'], ['⏸️ «${t}»: parei', '⏸️ "{1}": stopped halfway'],
+      ['🚫 Desistir de «${t}» aos ${a}', '🚫 Give up on "{1}" at {2}'], ['🚫 Desistir de «${t}»', '🚫 Give up on "{1}"'],
       // atividade de segurança
       ['Novo dispositivo aprovado: ${n} (${h})', 'New device approved: {1} ({2})'], ['Tentativa de entrada num dispositivo novo: ${n}', 'Sign-in attempt on a new device: {1}'],
       ['Aprovaste o dispositivo: ${n}', 'You approved the device: {1}'],

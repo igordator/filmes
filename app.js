@@ -14,10 +14,16 @@
     auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'filmes-auth' },
   });
 
-  const VERSION = '1.8.0';
+  const VERSION = '2.1.0';
   // Idioma escolhido neste dispositivo (app + títulos/descrições dos filmes)
   const LANG = (() => { try { const l = JSON.parse(localStorage.getItem('filmes.lang')); return l === 'en-US' ? 'en-US' : 'pt-PT'; } catch { return 'pt-PT'; } })();
   const LOCALE = LANG === 'en-US' ? 'en-GB' : 'pt-PT';
+  // País escolhido neste dispositivo: estreias, cinemas, onde ver e festas
+  const COUNTRY = (() => { try { const c = JSON.parse(localStorage.getItem('filmes.country')); return /^(PT|BR|ES|FR|GB|US|DE|IT)$/.test(c) ? c : 'PT'; } catch { return 'PT'; } })();
+  const FEST = window.FILMES_FESTAS || null;
+  const L = (pt, en) => (LANG === 'en-US' ? en : pt);
+  const CTRY = (FEST && FEST.COUNTRIES[COUNTRY]) || { pt: 'Portugal', en: 'Portugal', inPt: 'em Portugal', inEn: 'in Portugal', ofPt: 'de Portugal', colors: ['#046a38', '#da291c'] };
+  const countryIn = () => L(CTRY.inPt, CTRY.inEn);
   document.documentElement.lang = LANG === 'en-US' ? 'en' : 'pt-PT';
   const SAFE_PATH = /^\/[A-Za-z0-9_.-]+$/;
   const imgUrl = (p, size = 'w342') => (p && SAFE_PATH.test(p) ? `https://image.tmdb.org/t/p/${size}${p}` : null);
@@ -68,6 +74,15 @@
   const fmtDate = (iso) => (iso ? new Date(iso).toLocaleString(LOCALE, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
   const fmtDay = (d) => (d ? new Date(d + 'T12:00:00').toLocaleDateString(LOCALE, { day: 'numeric', month: 'long', year: 'numeric' }) : '');
   const fmtRuntime = (m) => (m ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}min` : '');
+  // Estados: quero_ver · a_ver (parei a meio) · visto · desisti (vi uma parte e não acabei)
+  const toSeeGroup = (s) => s === 'quero_ver' || s === 'a_ver';
+  const tabOf = (s) => (toSeeGroup(s) ? 'quero_ver' : 'visto');
+  const fmtTime = (s) => {
+    s = Math.max(0, Math.round(s || 0));
+    const hh = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60);
+    return hh ? `${hh}h ${String(mm).padStart(2, '0')}min` : `${mm}min`;
+  };
+  const pctOf = (m) => (m.progress_s && m.runtime ? Math.min(100, Math.round((m.progress_s / (m.runtime * 60)) * 100)) : null);
   const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
   const online = () => navigator.onLine;
   const NO_EMAIL = '@filmes.local';   // contas só com nome de utilizador
@@ -143,7 +158,7 @@
   function loadCache() {
     const c = lsGet(K('cache'), null);
     S.news = lsGet(K('news'), S.news);
-    if (S.news.lang !== LANG) S.news = { now_playing: [], upcoming: [], popular: [], at: 0, lang: LANG };
+    if (S.news.lang !== LANG || S.news.region !== COUNTRY) S.news = { now_playing: [], upcoming: [], popular: [], at: 0, lang: LANG, region: COUNTRY };
     if (!c) return false;
     S.data = Object.assign(S.data, c);
     return true;
@@ -156,8 +171,17 @@
 
   function summaryFor(op) {
     const t = op.title || (op.movie && op.movie.title) || 'filme';
-    if (op.type === 'add') return `➕ Adicionar «${t}» a ${op.status === 'visto' ? 'Vistos' : 'Quero ver'}`;
-    if (op.type === 'status') return op.status === 'visto' ? `✅ Marcar «${t}» como visto` : `↩️ Pôr «${t}» de volta em Quero ver`;
+    const at = op.progress_s ? ` aos ${fmtTime(op.progress_s)}` : '';
+    if (op.type === 'add') {
+      if (op.status === 'a_ver') return `➕ Adicionar «${t}» — ⏸️ parei${at}`;
+      if (op.status === 'desisti') return `➕ Adicionar «${t}» — 🚫 desisti${at}`;
+      return `➕ Adicionar «${t}» a ${op.status === 'visto' ? 'Vistos' : 'Quero ver'}`;
+    }
+    if (op.type === 'status') {
+      if (op.status === 'a_ver') return `⏸️ «${t}»: parei${at}`;
+      if (op.status === 'desisti') return `🚫 Desistir de «${t}»${at}`;
+      return op.status === 'visto' ? `✅ Marcar «${t}» como visto` : `↩️ Pôr «${t}» de volta em Quero ver`;
+    }
     return `🗑️ Remover «${t}»`;
   }
   function queueOp(pid, op) {
@@ -168,7 +192,7 @@
     if (addIdx >= 0 && op.type === 'remove') {
       b.ops = b.ops.filter((o) => o.tmdb_id !== op.tmdb_id);          // adicionou e removeu offline → anula
     } else if (addIdx >= 0 && op.type === 'status') {
-      b.ops[addIdx].status = op.status; b.ops[addIdx].summary = summaryFor(b.ops[addIdx]);
+      b.ops[addIdx].status = op.status; b.ops[addIdx].progress_s = op.progress_s ?? null; b.ops[addIdx].summary = summaryFor(b.ops[addIdx]);
     } else {
       b.ops = b.ops.filter((o) => !(o.tmdb_id === op.tmdb_id && o.type === 'status' && op.type !== 'add'));
       b.ops.push(op);
@@ -194,7 +218,7 @@
       locMissing.clear();
       if (!ids.length || !online()) return;
       try {
-        const r = await callFn('tmdb', { lang: LANG, action: 'localize', ids });
+        const r = await callFn('tmdb', { lang: LANG, region: COUNTRY, action: 'localize', ids });
         for (const id of ids) LOC[id] = (r.items || {})[id] || { title: '', overview: '', genres: [] };
         lsSet(LOC_KEY, LOC);
         render();
@@ -209,8 +233,8 @@
       const cur = map.get(op.tmdb_id);
       if (op.type === 'add' && !cur) {
         map.set(op.tmdb_id, { ...op.movie, id: `local-${op.tmdb_id}`, tmdb_id: op.tmdb_id, profile_id: pid,
-          status: op.status, added_by: S.uid, added_at: op.at, pending: 'add' });
-      } else if (op.type === 'status' && cur) { cur.status = op.status; cur.pending = cur.pending || 'status'; }
+          status: op.status, progress_s: op.progress_s ?? null, added_by: S.uid, added_at: op.at, pending: 'add' });
+      } else if (op.type === 'status' && cur) { cur.status = op.status; cur.progress_s = op.progress_s ?? null; cur.pending = cur.pending || 'status'; }
       else if (op.type === 'remove' && cur) cur.pending = 'remove';
     }
     return [...map.values()];
@@ -259,22 +283,76 @@
     render();
     return true;
   }
+  const progOf = (op) => (op.status === 'a_ver' || op.status === 'desisti') && Number.isFinite(op.progress_s) ? op.progress_s : null;
   async function onlineOp(pid, op) {
     if (op.type === 'add') {
       const { error } = await sb.from('movies').insert({
-        profile_id: pid, tmdb_id: op.tmdb_id, status: op.status,
-        watched_at: op.status === 'visto' ? op.at : null, ...cleanMovie(op.movie),
+        profile_id: pid, tmdb_id: op.tmdb_id, status: op.status, progress_s: progOf(op),
+        watched_at: tabOf(op.status) === 'visto' ? op.at : null, ...cleanMovie(op.movie),
       });
       if (error) throw new Error(error.code === '23505' ? 'Esse filme já está nesta lista.' : error.message);
     } else if (op.type === 'status') {
-      await q(sb.from('movies').update({ status: op.status, watched_at: op.status === 'visto' ? op.at : null })
+      await q(sb.from('movies').update({ status: op.status, progress_s: progOf(op), watched_at: tabOf(op.status) === 'visto' ? op.at : null })
         .eq('profile_id', pid).eq('tmdb_id', op.tmdb_id));
     } else if (op.type === 'remove') {
       await q(sb.from('movies').delete().eq('profile_id', pid).eq('tmdb_id', op.tmdb_id));
     }
   }
-  const addMovie = (item, status) => doOp(S.profileId, { type: 'add', tmdb_id: item.id ?? item.tmdb_id, status, title: item.title, movie: cleanMovie(item) });
-  const setStatus = (m, status) => doOp(m.profile_id, { type: 'status', tmdb_id: m.tmdb_id, status, title: m.title });
+  const withProg = (op, p) => (Number.isFinite(p) && (op.status === 'a_ver' || op.status === 'desisti') ? { ...op, progress_s: p } : op);
+  const addMovie = (item, status, prog) => doOp(S.profileId, withProg({ type: 'add', tmdb_id: item.id ?? item.tmdb_id, status, title: item.title, movie: cleanMovie(item) }, prog));
+  const setStatus = (m, status, prog) => doOp(m.profile_id, withProg({ type: 'status', tmdb_id: m.tmdb_id, status, title: m.title }, prog));
+
+  // Janela para escolher o tempo onde se parou (horas + minutos, com barra se soubermos a duração)
+  function timeDialog({ title, intro, runtime, initial, optional }) {
+    return new Promise((resolve) => {
+      let answered = false;
+      const maxMin = runtime ? Math.max(runtime + 30, 1) : 720;
+      const ini = Math.round((initial || 0) / 60);
+      const hI = h('input', { type: 'number', inputmode: 'numeric', min: '0', max: '12', value: String(Math.floor(ini / 60)), 'aria-label': 'Horas', class: 't-num' });
+      const mI = h('input', { type: 'number', inputmode: 'numeric', min: '0', max: '59', value: String(ini % 60), 'aria-label': 'Minutos', class: 't-num' });
+      const slider = runtime ? h('input', { type: 'range', min: '0', max: String(runtime), step: '1', value: String(Math.min(ini, runtime)), 'aria-label': 'Tempo do filme', class: 't-range' }) : null;
+      const info = h('p', { class: 'muted small t-info' });
+      const err = h('p', { class: 'err', hidden: true });
+      const total = () => (parseInt(hI.value, 10) || 0) * 60 + (parseInt(mI.value, 10) || 0);
+      const showInfo = () => {
+        const t = total();
+        info.textContent = runtime
+          ? (t >= runtime ? `Já passou o fim do filme (${fmtRuntime(runtime)}).` : `${Math.round((t / runtime) * 100)}% do filme · faltam ${fmtTime((runtime - t) * 60)}`)
+          : '';
+      };
+      const fromInputs = () => { err.hidden = true; if (slider) slider.value = String(Math.min(total(), runtime)); showInfo(); };
+      hI.addEventListener('input', fromInputs); mI.addEventListener('input', fromInputs);
+      if (slider) slider.addEventListener('input', () => { err.hidden = true; const v = +slider.value; hI.value = String(Math.floor(v / 60)); mI.value = String(v % 60); showInfo(); });
+      const finish = (v) => { answered = true; close(); resolve(v); };
+      const save = () => {
+        const hh = parseInt(hI.value || '0', 10), mm = parseInt(mI.value || '0', 10);
+        if (!(hh >= 0 && hh <= 12 && mm >= 0 && mm <= 59) || total() > maxMin) { err.hidden = false; err.textContent = 'Esse tempo não parece certo.'; return; }
+        if (!optional && total() === 0) { err.hidden = false; err.textContent = 'Escreve até onde viste.'; return; }
+        finish({ s: total() ? total() * 60 : null });
+      };
+      const close = modal(title, [
+        intro ? h('p', null, intro) : null,
+        h('div', { class: 't-row' }, hI, h('span', null, 'h'), mI, h('span', null, 'min')),
+        slider, info, err,
+        h('div', { class: 'row end wrap' },
+          optional ? h('button', { class: 'btn ghost', onclick: () => finish({ s: null }) }, 'Sem tempo') : h('button', { class: 'btn ghost', onclick: () => finish(null) }, 'Cancelar'),
+          h('button', { class: 'btn', onclick: save }, 'Guardar')),
+      ], { onClose: () => { if (!answered) resolve(null); } });
+      showInfo();
+      setTimeout(() => (ini ? mI : hI).focus(), 50);
+      [hI, mI].forEach((el) => el.addEventListener('keydown', (e) => { if (e.key === 'Enter') save(); }));
+    });
+  }
+  // «Parei a meio» / «Desisti» — pergunta o tempo e guarda (filme já na lista ou novo)
+  async function stopAt(m, status, isNew) {
+    const r = await timeDialog(status === 'a_ver'
+      ? { title: '⏸️ Parei a meio', intro: `Até onde viste «${m.title}»?`, runtime: m.runtime, initial: m.progress_s }
+      : { title: '🚫 Desisti deste filme', intro: 'Até onde aguentaste? (opcional)', runtime: m.runtime, initial: m.progress_s, optional: true });
+    if (!r) return false;
+    const ok = isNew ? await addMovie(m, status, r.s) : await setStatus(m, status, r.s);
+    if (ok) toast(status === 'a_ver' ? `⏸️ Guardado: paraste aos ${fmtTime(r.s)}` : '🚫 Marcado como «desisti»');
+    return ok;
+  }
   const removeMovie = (m) => doOp(m.profile_id, { type: 'remove', tmdb_id: m.tmdb_id, title: m.title });
 
   async function saveRating(m, stars, note) {
@@ -400,11 +478,11 @@
   /* -------------------------------- novidades -------------------------------- */
   async function loadNews(force = false) {
     if (!online()) return;
-    if (!force && S.news.lang === LANG && S.news.now_playing.length && Date.now() - (S.news.at || 0) < 3 * 3600e3) return;
+    if (!force && S.news.lang === LANG && S.news.region === COUNTRY && S.news.now_playing.length && Date.now() - (S.news.at || 0) < 3 * 3600e3) return;
     try {
-      const [a, b, c] = await Promise.all([callFn('tmdb', { lang: LANG, action: 'list', kind: 'now_playing' }), callFn('tmdb', { lang: LANG, action: 'list', kind: 'upcoming' }),
-        callFn('tmdb', { lang: LANG, action: 'list', kind: 'popular' }).catch(() => ({ results: [] }))]);
-      S.news = { now_playing: a.results || [], upcoming: b.results || [], popular: c.results || [], at: Date.now(), lang: LANG };
+      const [a, b, c] = await Promise.all([callFn('tmdb', { lang: LANG, region: COUNTRY, action: 'list', kind: 'now_playing' }), callFn('tmdb', { lang: LANG, region: COUNTRY, action: 'list', kind: 'upcoming' }),
+        callFn('tmdb', { lang: LANG, region: COUNTRY, action: 'list', kind: 'popular' }).catch(() => ({ results: [] }))]);
+      S.news = { now_playing: a.results || [], upcoming: b.results || [], popular: c.results || [], at: Date.now(), lang: LANG, region: COUNTRY };
       lsSet(K('news'), S.news);
       if (lsGet(K('seen'), null) === null) lsSet(K('seen'), [...S.news.now_playing, ...S.news.upcoming].map((x) => x.id));
       render();
@@ -763,6 +841,7 @@
       h('div', { id: 'banner' }),
       h('nav', { id: 'tabs', class: 'tabs' }),
       h('main', { id: 'view' })));
+    applyFestaHeader();
     loadCache();
     S.profileId = lsGet(K('profile'), null);
     S.views = {};
@@ -986,10 +1065,17 @@
     if (cardCache.size > 600) cardCache.delete(cardCache.keys().next().value);
     return el;
   }
+  function progressBar(m) {
+    const p = (m.status === 'a_ver' || m.status === 'desisti') ? pctOf(m) : null;
+    if (p === null) return null;
+    const fillEl = h('i');
+    fillEl.style.width = `${Math.max(3, p)}%`;
+    return h('div', { class: `prog ${m.status === 'desisti' ? 'gave-up' : ''}`, role: 'progressbar', 'aria-valuenow': String(p), 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-label': `${p}%` }, fillEl);
+  }
   function starsText(n) { return n ? '★'.repeat(n) + '☆'.repeat(5 - n) : ''; }
   function movieCard(m) {
     const rs = ratingsFor(m).filter((r) => r.stars);
-    const sig = JSON.stringify([m.title, m.status, m.pending, m.poster_path, m.vote_average, m.genres, m.added_by, m.runtime, isShared(m.profile_id), rs.map((r) => [r.user_id, r.stars]), memberName(m.added_by)]);
+    const sig = JSON.stringify([m.title, m.status, m.progress_s, m.pending, m.poster_path, m.vote_average, m.genres, m.added_by, m.runtime, isShared(m.profile_id), rs.map((r) => [r.user_id, r.stars]), memberName(m.added_by)]);
     return cached(`m:${m.profile_id}:${m.tmdb_id}`, sig, () => buildMovieCard(m, rs));
   }
   function buildMovieCard(m, rs) {
@@ -998,15 +1084,19 @@
       h('div', { class: 'poster-wrap' }, posterEl(m.poster_path, m.title),
         m.vote_average ? h('span', { class: 'score' }, `★ ${m.vote_average}`) : null,
         m.pending === 'remove' ? null : h('button', {
-          class: 'quick-act', title: m.status === 'visto' ? 'Voltar a «Quero ver»' : 'Marcar como visto',
-          'aria-label': m.status === 'visto' ? 'Voltar a Quero ver' : 'Marcar como visto',
+          class: 'quick-act', title: tabOf(m.status) === 'visto' ? 'Voltar a «Quero ver»' : 'Marcar como visto',
+          'aria-label': tabOf(m.status) === 'visto' ? 'Voltar a Quero ver' : 'Marcar como visto',
           onclick: async (e) => {
             e.stopPropagation();
-            const to = m.status === 'visto' ? 'quero_ver' : 'visto';
+            const to = tabOf(m.status) === 'visto' ? 'quero_ver' : 'visto';
             if (await setStatus(m, to)) toast(to === 'visto' ? `✅ «${m.title}» passou para Vistos` : `🍿 «${m.title}» voltou para Quero ver`);
           },
-        }, m.status === 'visto' ? '↩' : '✓')),
-      m.pending ? h('span', { class: 'badge pend' }, m.pending === 'remove' ? '⏳ remoção pendente' : '⏳ pendente') : null,
+        }, tabOf(m.status) === 'visto' ? '↩' : '✓'),
+        progressBar(m)),
+      m.pending === 'remove' ? h('span', { class: 'badge pend' }, '⏳ remoção pendente')
+        : m.status === 'a_ver' ? h('span', { class: 'badge st-a' }, `${m.pending ? '⏳ ' : ''}⏸️ ${fmtTime(m.progress_s)}`)
+          : m.status === 'desisti' ? h('span', { class: 'badge st-d' }, `${m.pending ? '⏳ ' : ''}🚫 Desisti`)
+            : m.pending ? h('span', { class: 'badge pend' }, '⏳ pendente') : null,
       h('div', { class: 'card-body' },
         h('h3', { translate: 'no' }, m.title),
         h('div', { class: 'meta' }, [year(m.release_date), fmtRuntime(m.runtime)].filter(Boolean).join(' · ')),
@@ -1031,7 +1121,7 @@
         h('div', { class: 'meta' }, it.release_date ? fmtDay(it.release_date) : ''),
         h('div', { class: 'genres' }, (it.genres || []).slice(0, 2).map((g) => h('span', { class: 'g' }, g))),
         h('div', { class: 'card-actions' }, inList
-          ? h('span', { class: 'in-list' }, inList.status === 'visto' ? '✅ Já visto' : '🍿 Na lista')
+          ? h('span', { class: 'in-list' }, { visto: '✅ Já visto', a_ver: '⏸️ A meio', desisti: '🚫 Desisti' }[inList.status] || '🍿 Na lista')
           : [h('button', { class: 'btn small', onclick: stop(() => addMovie(it, 'quero_ver')) }, '＋ Quero ver'),
              h('button', { class: 'btn small ghost', onclick: stop(() => addMovie(it, 'visto')) }, '✓ Já vi')])));
   }
@@ -1039,7 +1129,7 @@
   /* -------------------------------- detalhes -------------------------------- */
   async function openDetails(tmdbId, stored, item) {
     const body = h('div', { class: 'details' });
-    const dk = `${LANG}:${tmdbId}`;
+    const dk = `${LANG}:${COUNTRY}:${tmdbId}`;
     let full = S.details.get(dk) || (lsGet(K('details'), {})[dk]) || null;
     const draw = () => {
       const base = findInProfile(tmdbId) || stored || item || {};
@@ -1049,7 +1139,7 @@
     draw();
     if (!S.details.has(dk) && online()) {
       try {
-        full = await callFn('tmdb', { lang: LANG, action: 'details', id: tmdbId });
+        full = await callFn('tmdb', { lang: LANG, region: COUNTRY, action: 'details', id: tmdbId });
         S.details.set(dk, full);
         const dc = lsGet(K('details'), {}); dc[dk] = full;
         const ks = Object.keys(dc); if (ks.length > 150) for (const k of ks.slice(0, ks.length - 150)) delete dc[k];
@@ -1069,6 +1159,21 @@
     if (LANG === 'pt-PT' && (!m.genres || !m.genres.length) && d.genres && d.genres.length) patch.genres = d.genres.slice(0, 10);
     if (Object.keys(patch).length) { try { await q(sb.from('movies').update(patch).eq('id', m.id)); } catch { /* não é grave */ } }
   }
+  // Notas: TMDB + Rotten Tomatoes (Tomatometer = críticos, Popcornmeter = público)
+  function scoresRow(d) {
+    const rt = d.rt || {};
+    const items = [];
+    if (d.vote_average) items.push(h('span', { class: 'sc', title: 'Nota média no TMDB' }, h('b', null, `★ ${d.vote_average}`), h('small', null, 'TMDB')));
+    if (rt.critics) items.push(h('span', { class: `sc ${rt.critics >= 60 ? 'fresh' : 'rotten'}`, title: 'Tomatometer (críticos) — Rotten Tomatoes' },
+      h('b', null, `${rt.critics >= 60 ? '🍅' : '🥀'} ${rt.critics}%`), h('small', null, 'Tomatometer')));
+    if (rt.audience) items.push(h('span', { class: `sc ${rt.audience >= 60 ? 'fresh' : 'rotten'}`, title: 'Popcornmeter (público) — Rotten Tomatoes' },
+      h('b', null, `🍿 ${rt.audience}%`), h('small', null, 'Popcornmeter')));
+    if (!items.length) return null;
+    if (rt.critics || rt.audience) items.push(rt.url
+      ? h('a', { class: 'sc-src', href: rt.url, target: '_blank', rel: 'noopener noreferrer' }, 'Rotten Tomatoes ↗')
+      : h('span', { class: 'sc-src' }, 'Rotten Tomatoes'));
+    return h('div', { class: 'scores' }, items);
+  }
   function detailsContent(tmdbId, d, redraw, close) {
     const inList = S.profileId ? findInProfile(tmdbId) : null;
     const back = imgUrl(d.backdrop_path, 'w780');
@@ -1080,21 +1185,47 @@
         h('div', { class: 'd-info' },
           h('h2', { translate: 'no' }, d.title),
           d.original_title && d.original_title !== d.title ? h('div', { class: 'muted small' }, d.original_title) : null,
-          h('div', { class: 'meta' }, [d.release_date ? fmtDay(d.release_date) : '', fmtRuntime(d.runtime), d.vote_average ? `★ ${d.vote_average} (TMDB)` : ''].filter(Boolean).join(' · ')),
+          h('div', { class: 'meta' }, [d.release_date ? fmtDay(d.release_date) : '', fmtRuntime(d.runtime)].filter(Boolean).join(' · ')),
+          scoresRow(d),
           d.tagline ? h('p', { class: 'tagline', translate: 'no' }, `“${d.tagline}”`) : null,
           h('div', { class: 'genres' }, (d.genres || []).map((g) => h('span', { class: 'g' }, g)))))));
     parts.push(h('p', { class: 'overview', translate: d.overview ? 'no' : null }, d.overview || (d._full || !online() ? 'Sem descrição.' : 'A carregar descrição…')));
     if (d.overview_lang && d.overview_lang !== LANG.slice(0, 2)) parts.push(h('p', { class: 'muted small' }, '(Não há descrição neste idioma — esta está noutro.)'));
 
     // ações
+    const mv = { ...d, ...(inList || {}), runtime: (inList && inList.runtime) || d.runtime, title: d.title || (inList && inList.title) };
+    const act = (label, fn, cls = 'btn ghost') => h('button', { class: cls, onclick: async () => { if (await fn()) redraw(); } }, label);
     if (!S.profileId) parts.push(h('p', { class: 'muted' }, 'Cria uma lista para guardares filmes.'));
     else if (inList) {
+      const s = inList.status;
+      const label = { quero_ver: '🍿 Quero ver', visto: '✅ Visto', a_ver: `⏸️ A meio — parei aos ${fmtTime(inList.progress_s)}`,
+        desisti: inList.progress_s ? `🚫 Desisti aos ${fmtTime(inList.progress_s)}` : '🚫 Desisti' }[s] || '';
+      const p = pctOf(mv.progress_s ? mv : { ...mv, progress_s: inList.progress_s });
       parts.push(h('div', { class: 'row wrap' },
-        h('span', { class: 'pill' }, `${curProfile().emoji} ${curProfile().name}: ${inList.status === 'visto' ? '✅ Visto' : '🍿 Quero ver'}`),
-        inList.pending ? h('span', { class: 'pill warn' }, '⏳ alteração offline pendente') : null,
-        inList.status === 'visto'
-          ? h('button', { class: 'btn ghost', onclick: async () => { await setStatus(inList, 'quero_ver'); redraw(); } }, '↩️ Voltar a Quero ver')
-          : h('button', { class: 'btn', onclick: async () => { await setStatus(inList, 'visto'); redraw(); } }, '✅ Marcar como visto'),
+        h('span', { class: 'pill' }, `${curProfile().emoji} ${curProfile().name}: `, h('span', null, label)),
+        inList.pending ? h('span', { class: 'pill warn' }, '⏳ alteração offline pendente') : null));
+      if ((s === 'a_ver' || s === 'desisti') && p !== null) {
+        const bar = progressBar({ ...inList, runtime: mv.runtime });
+        parts.push(h('div', { class: 'prog-box' }, bar,
+          h('div', { class: 'muted small' }, `${fmtTime(inList.progress_s)} de ${fmtRuntime(mv.runtime)} · ${p}%${s === 'a_ver' && p < 100 ? ` · faltam ${fmtTime(mv.runtime * 60 - inList.progress_s)}` : ''}`)));
+      }
+      parts.push(h('div', { class: 'row wrap' },
+        s === 'quero_ver' ? [
+          act('✅ Marcar como visto', () => setStatus(inList, 'visto'), 'btn'),
+          act('⏸️ Parei a meio…', () => stopAt(mv, 'a_ver')),
+          act('🚫 Desisti…', () => stopAt(mv, 'desisti')),
+        ] : s === 'a_ver' ? [
+          act('✅ Acabei de ver', () => setStatus(inList, 'visto'), 'btn'),
+          act('⏱️ Mudar o tempo', () => stopAt(mv, 'a_ver')),
+          act('🚫 Desisti…', () => stopAt(mv, 'desisti')),
+          act('↩️ Voltar a Quero ver', () => setStatus(inList, 'quero_ver')),
+        ] : s === 'desisti' ? [
+          act('⏱️ Mudar o tempo', () => stopAt(mv, 'desisti')),
+          act('⏸️ Afinal vou continuar', () => stopAt(mv, 'a_ver')),
+          act('↩️ Voltar a Quero ver', () => setStatus(inList, 'quero_ver')),
+        ] : [
+          act('↩️ Voltar a Quero ver', () => setStatus(inList, 'quero_ver')),
+        ],
         h('button', { class: 'btn danger ghost', onclick: async () => {
           if (!(await confirmBox(`Remover «${inList.title}» de «${curProfile().name}»?`, 'Remover', true))) return;
           await removeMovie(inList); close();
@@ -1103,7 +1234,9 @@
     } else {
       parts.push(h('div', { class: 'row wrap' },
         h('button', { class: 'btn', onclick: async () => { await addMovie(d.id ? d : { ...d, id: tmdbId }, 'quero_ver'); redraw(); } }, `＋ Quero ver em ${curProfile().name}`),
-        h('button', { class: 'btn ghost', onclick: async () => { await addMovie(d.id ? d : { ...d, id: tmdbId }, 'visto'); redraw(); } }, '✓ Já vi')));
+        h('button', { class: 'btn ghost', onclick: async () => { await addMovie(d.id ? d : { ...d, id: tmdbId }, 'visto'); redraw(); } }, '✓ Já vi'),
+        act('⏸️ Estou a meio…', () => stopAt({ ...d, id: d.id || tmdbId }, 'a_ver', true)),
+        act('🚫 Vi e desisti…', () => stopAt({ ...d, id: d.id || tmdbId }, 'desisti', true))));
     }
 
     // onde ver
@@ -1112,12 +1245,12 @@
         h('div', { class: 'prov' }, list.map((p) => h('span', { class: 'prov-item', title: p.name },
           imgUrl(p.logo, 'w92') ? h('img', { src: imgUrl(p.logo, 'w92'), alt: '' }) : null, p.name)))) : null);
       const any = ['flatrate', 'rent', 'buy'].some((k) => (d.providers[k] || []).length);
-      parts.push(h('div', { class: 'section' }, h('h3', null, '📺 Onde ver em Portugal'),
-        any ? [grp('Streaming', d.providers.flatrate), grp('Alugar', d.providers.rent), grp('Comprar', d.providers.buy)] : h('p', { class: 'muted' }, 'Ainda não está disponível em plataformas em Portugal.'),
+      parts.push(h('div', { class: 'section' }, h('h3', null, `📺 ${L('Onde ver', 'Where to watch')} ${countryIn()}`),
+        any ? [grp('Streaming', d.providers.flatrate), grp('Alugar', d.providers.rent), grp('Comprar', d.providers.buy)] : h('p', { class: 'muted' }, L(`Ainda não está disponível em plataformas ${countryIn()}.`, `Not on streaming platforms ${countryIn()} yet.`)),
         d.providers.link ? h('a', { href: d.providers.link, target: '_blank', rel: 'noopener noreferrer' }, 'Ver todas as opções ↗') : null,
         h('div', { class: 'muted tiny' }, 'Dados de streaming: JustWatch')));
     } else if (d._full) {
-      parts.push(h('div', { class: 'section' }, h('h3', null, '📺 Onde ver em Portugal'), h('p', { class: 'muted' }, 'Sem informação para Portugal.')));
+      parts.push(h('div', { class: 'section' }, h('h3', null, `📺 ${L('Onde ver', 'Where to watch')} ${countryIn()}`), h('p', { class: 'muted' }, L(`Sem informação ${countryIn()}.`, `No information ${countryIn()}.`))));
     }
     const links = [];
     if (d.trailer && /^[A-Za-z0-9_-]{6,20}$/.test(d.trailer)) links.push(h('button', { class: 'btn', onclick: () => openTrailer(d.trailer, d.title) }, '▶️ Ver trailer'));
@@ -1208,7 +1341,8 @@
       update() {
         const p = curProfile();
         const all = p ? viewMovies(p.id) : [];
-        const toSee = all.filter((m) => m.status === 'quero_ver').sort((a, b) => String(b.added_at).localeCompare(String(a.added_at)));
+        const toSee = all.filter((m) => toSeeGroup(m.status)).sort((a, b) => String(b.added_at).localeCompare(String(a.added_at)));
+        const halfway = all.filter((m) => m.status === 'a_ver').sort((a, b) => (pctOf(b) || 0) - (pctOf(a) || 0));
         const seen = all.filter((m) => m.status === 'visto').sort((a, b) => String(b.watched_at || b.added_at).localeCompare(String(a.watched_at || a.added_at)));
         const hr = new Date().getHours();
         const greet = hr < 6 ? 'Boa noite' : hr < 13 ? 'Bom dia' : hr < 20 ? 'Boa tarde' : 'Boa noite';
@@ -1221,7 +1355,9 @@
               h('h1', null, `${greet}${first && first !== 'Eu' ? `, ${first}` : ''} 👋`),
               h('p', null, !p ? 'Cria a tua primeira lista para começar.'
                 : toSee.length ? `Há ${plural(toSee.length, 'filme', 'filmes')} por ver em ${p.emoji} ${p.name}.`
-                  : `A lista ${p.emoji} ${p.name} está vazia — vamos encontrar filmes?`)),
+                  : `A lista ${p.emoji} ${p.name} está vazia — vamos encontrar filmes?`),
+              S.festa ? h('div', { class: 'festa-hello', translate: 'no' }, h('span', null, festaHello(S.festa)),
+                festaLocal(S.festa) ? h('span', { class: 'lp' }, festaLocal(S.festa)) : null) : null),
             h('div', { class: 'quick' },
               toSee.length ? h('button', { class: 'btn big', onclick: () => randomPick(toSee) }, '🎲 O que vemos hoje?') : null,
               h('button', { class: `btn big ${toSee.length ? 'ghost' : ''}`, onclick: () => go('explorar') }, '🧭 Explorar filmes'))),
@@ -1230,7 +1366,9 @@
             inv ? notice('📨', `${plural(inv, 'convite', 'convites')} para uma lista partilhada`, 'Ver', () => alertListInvites(true)) : null,
             unseen ? notice('🆕', `${plural(unseen, 'filme novo', 'filmes novos')} nos cinemas e estreias`, 'Ver', () => go('explorar')) : null) : null,
           !p ? noProfileBox() : null,
-          toSee.length ? rail(`🍿 Por ver em ${p.name}`, toSee.slice(0, 15).map(movieCard), () => go('lista', 'quero_ver')) : null,
+          festaRail(),
+          halfway.length ? rail('⏸️ Continuar a ver', halfway.slice(0, 15).map(movieCard), () => go('lista', 'quero_ver')) : null,
+          toSee.length > halfway.length ? rail(`🍿 Por ver em ${p.name}`, toSee.filter((m) => m.status === 'quero_ver').slice(0, 15).map(movieCard), () => go('lista', 'quero_ver')) : null,
           S.news.now_playing.length ? rail('🎟️ Nos cinemas', S.news.now_playing.map((it) => tmdbCard(it, { isNew: !seenIds.has(it.id), ctx: 'h-np' })), () => go('explorar'))
             : online() ? rail('🎟️ Nos cinemas', skeletonCards(6)) : null,
           S.news.upcoming.length ? rail('📅 Estreias brevemente', S.news.upcoming.map((it) => tmdbCard(it, { isNew: !seenIds.has(it.id), ctx: 'h-up' })), () => go('explorar')) : null,
@@ -1264,11 +1402,13 @@
     const setStatusView = (x) => { if (S.listStatus !== x) { S.listStatus = x; v.update(); } };
     function drawHero(all) {
       const p = curProfile();
-      const toSee = all.filter((m) => m.status === 'quero_ver').length;
+      const toSee = all.filter((m) => toSeeGroup(m.status)).length;
       const seenL = all.filter((m) => m.status === 'visto');
-      const mins = seenL.reduce((n, m) => n + (m.runtime || 0), 0);
+      const nHalf = all.filter((m) => m.status === 'a_ver').length;
+      const mins = seenL.reduce((n, m) => n + (m.runtime || 0), 0)
+        + all.filter((m) => m.status === 'a_ver' || m.status === 'desisti').reduce((n, m) => n + Math.round((m.progress_s || 0) / 60), 0);
       const withBack = all.filter((m) => m.backdrop_path);
-      const key = JSON.stringify([p.id, p.name, p.emoji, toSee, seenL.length, mins, withBack.length, isShared(p.id), profileMemberIds(p.id).length]);
+      const key = JSON.stringify([p.id, p.name, p.emoji, toSee, nHalf, seenL.length, mins, withBack.length, isShared(p.id), profileMemberIds(p.id).length]);
       if (key === heroKey) return;
       heroKey = key;
       const pick = withBack.length ? withBack[Math.floor(Math.random() * withBack.length)] : null;
@@ -1282,6 +1422,7 @@
           h('div', { class: 'hero-sub' }, isShared(p.id) ? `👥 ${members.join(' & ')}` : '🔒 Lista privada — só tu vês'),
           h('div', { class: 'stats' },
             h('div', { class: 'stat' }, h('b', null, toSee), h('span', null, 'por ver')),
+            nHalf ? h('div', { class: 'stat' }, h('b', null, nHalf), h('span', null, 'a meio')) : null,
             h('div', { class: 'stat' }, h('b', null, seenL.length), h('span', null, plural(seenL.length, 'visto', 'vistos').replace(/^\d+ /, ''))),
             mins ? h('div', { class: 'stat' }, h('b', null, `${Math.round(mins / 60)}h`), h('span', null, 'vistas')) : null)));
     }
@@ -1290,7 +1431,7 @@
       const t = text.value.trim().toLowerCase();
       const g = genre.value;
       const status = st();
-      const list = viewMovies(S.profileId).filter((m) => m.status === status
+      const list = viewMovies(S.profileId).filter((m) => tabOf(m.status) === status
         && (!t || `${m.title} ${m.original_title || ''}`.toLowerCase().includes(t))
         && (!g || (m.genres || []).includes(g)));
       const myStars = (m) => (ratingsFor(m).find((r) => r.user_id === S.uid) || {}).stars || 0;
@@ -1301,7 +1442,10 @@
         score: (a, b) => (b.vote_average || 0) - (a.vote_average || 0),
         mine: (a, b) => myStars(b) - myStars(a),
       }[sort.value];
-      return list.sort(by);
+      list.sort(by);
+      // os que estão a meio aparecem primeiro em «Quero ver»
+      if (status === 'quero_ver' && sort.value === 'added') list.sort((a, b) => (b.status === 'a_ver') - (a.status === 'a_ver'));
+      return list;
     }
     const v = {
       root,
@@ -1311,13 +1455,13 @@
         const status = st();
         const everything = viewMovies(S.profileId);
         drawHero(everything);
-        const nTo = everything.filter((m) => m.status === 'quero_ver').length;
-        const nSeen = everything.filter((m) => m.status === 'visto').length;
+        const nTo = everything.filter((m) => tabOf(m.status) === 'quero_ver').length;
+        const nSeen = everything.filter((m) => tabOf(m.status) === 'visto').length;
         fill(seg,
           h('button', { class: status === 'quero_ver' ? 'on' : '', role: 'tab', 'aria-selected': String(status === 'quero_ver'), onclick: () => setStatusView('quero_ver') }, '🍿 Quero ver', h('span', { class: 'seg-n' }, nTo)),
           h('button', { class: status === 'visto' ? 'on' : '', role: 'tab', 'aria-selected': String(status === 'visto'), onclick: () => setStatusView('visto') }, '✅ Vistos', h('span', { class: 'seg-n' }, nSeen)));
         random.hidden = status !== 'quero_ver';
-        const all = everything.filter((m) => m.status === status);
+        const all = everything.filter((m) => tabOf(m.status) === status);
         const gs = [...new Set(all.flatMap((m) => m.genres || []))].sort((a, b) => a.localeCompare(b, 'pt'));
         const sel = genre.value;
         fill(genre, h('option', { value: '' }, '🎭 Todos os géneros'), ...gs.map((g) => h('option', { value: g }, g)));
@@ -1359,15 +1503,15 @@
     };
     async function loadGenres() {
       if (genresList || !online()) { drawGenres(); return; }
-      try { genresList = (await callFn('tmdb', { lang: LANG, action: 'genres' })).genres || []; lsSet(`filmes.genres.${LANG}`, genresList); } catch { genresList = null; }
+      try { genresList = (await callFn('tmdb', { lang: LANG, region: COUNTRY, action: 'genres' })).genres || []; lsSet(`filmes.genres.${LANG}`, genresList); } catch { genresList = null; }
       drawGenres();
     }
     function drawBrowse() {
       const seen = new Set(lsGet(K('seen'), []));
       const n = S.news;
       fill(browse,
-        n.now_playing.length ? rail('🎟️ Nos cinemas em Portugal', n.now_playing.map((it) => tmdbCard(it, { isNew: !seen.has(it.id), ctx: 'np' })))
-          : online() ? rail('🎟️ Nos cinemas em Portugal', skeletonCards(6)) : h('div', { class: 'empty' }, '📴 Sem internet — as novidades aparecem quando estiveres online.'),
+        n.now_playing.length ? rail(`🎟️ ${L('Nos cinemas', 'In cinemas')} ${countryIn()}`, n.now_playing.map((it) => tmdbCard(it, { isNew: !seen.has(it.id), ctx: 'np' })))
+          : online() ? rail(`🎟️ ${L('Nos cinemas', 'In cinemas')} ${countryIn()}`, skeletonCards(6)) : h('div', { class: 'empty' }, '📴 Sem internet — as novidades aparecem quando estiveres online.'),
         n.upcoming.length ? rail('📅 Estreias brevemente', n.upcoming.map((it) => tmdbCard(it, { isNew: !seen.has(it.id), ctx: 'up' }))) : null,
         (n.popular || []).length ? rail('🔥 Populares agora', n.popular.map((it) => tmdbCard(it, { ctx: 'pop' }))) : null,
         h('div', { class: 'row' }, h('button', { class: 'btn ghost small', onclick: () => loadNews(true), disabled: !online() }, '🔄 Atualizar'),
@@ -1391,10 +1535,10 @@
       try {
         let r;
         if (qv.length >= 2) {
-          r = await callFn('tmdb', { lang: LANG, action: 'search', query: qv });
+          r = await callFn('tmdb', { lang: LANG, region: COUNTRY, action: 'search', query: qv });
           if (gName) r.results = (r.results || []).filter((m) => (m.genres || []).includes(gName));
         } else {
-          r = await callFn('tmdb', { lang: LANG, action: 'discover', genre: Number(gId), sort: sort.value });
+          r = await callFn('tmdb', { lang: LANG, region: COUNTRY, action: 'discover', genre: Number(gId), sort: sort.value });
         }
         if (my !== runId) return;
         items = r.results || [];
@@ -1512,6 +1656,8 @@
           S.isAdmin ? sec('admin', '👑 Administração', card('🎟️ Convites e pessoas', adminBox())) : null,
           sec('app', '📱 App',
             card('🌐 Idioma / Language', langBox()),
+            card(L('🌍 País', '🌍 Country'), countryBox()),
+            card(L('🎉 Temas festivos', '🎉 Festive themes'), festasBox()),
             card('🎓 Tutorial', h('p', { class: 'muted small' }, 'Um passeio rápido pelas coisas mais importantes da app.'),
               h('button', { class: 'btn ghost', onclick: () => { go('inicio'); setTimeout(() => startTour({ manual: true }), 250); } }, '▶️ Ver tutorial')),
             card('🔄 Sincronização', syncBox()),
@@ -1550,6 +1696,7 @@
       h('p', { class: 'small' }, h('strong', null, 'This product uses the TMDB API but is not endorsed or certified by TMDB.'),
         ' (Este produto usa a API do TMDB mas não é apoiado nem certificado pelo TMDB.)'),
       h('p', { class: 'small' }, 'Informação sobre onde ver (streaming, aluguer, compra): ', h('a', { href: 'https://www.justwatch.com', target: '_blank', rel: 'noopener noreferrer' }, 'JustWatch'), ', através do TMDB.'),
+      h('p', { class: 'small' }, 'Notas Tomatometer e Popcornmeter: ', h('a', { href: 'https://www.rottentomatoes.com', target: '_blank', rel: 'noopener noreferrer' }, 'Rotten Tomatoes'), ', através do ', h('a', { href: 'https://mdblist.com', target: '_blank', rel: 'noopener noreferrer' }, 'MDBList'), '.'),
       h('details', null, h('summary', null, 'Aviso legal'),
         h('ul', { class: 'small muted' },
           h('li', null, 'Esta app é um projeto pessoal, privado e gratuito, feito para uso próprio de duas pessoas. Não tem publicidade, não vende nada e não gera receitas.'),
@@ -1873,13 +2020,113 @@
   }
 
   /* --------------------------------- arranque --------------------------------- */
+  /* ------------------------------ temas festivos ------------------------------ */
+  const festaName = (f) => L(f.name.pt, f.name.en);
+  const festaHello = (f) => L(f.hello.pt, f.hello.en);
+  const bare = (s) => String(s || '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim().toLowerCase();
+  const festaLocal = (f) => { const l = (f.local && f.local[COUNTRY]) || ''; return l && !bare(festaHello(f)).includes(bare(l)) ? l : ''; };
+  const isFlag = (s) => /^[\u{1F1E6}-\u{1F1FF}]{2}$/u.test(s || '');
+  function miniFlag(c) {
+    const el = h('span', { class: 'mini-flag', 'aria-hidden': 'true' });
+    el.style.background = c.mini || `linear-gradient(90deg, ${c.colors.join(', ')})`;
+    return el;
+  }
+  const festaIcon = (f) => (isFlag(f.chip) ? miniFlag(CTRY) : f.chip);
+  function setupFestas() {
+    if (!FEST) return;
+    const pref = lsGet('filmes.festas', 'on');
+    if (pref === 'off') return;
+    const f = FEST.current(COUNTRY);
+    if (!f) return;
+    S.festa = f;
+    FEST.start(f, { country: COUNTRY, motion: pref !== 'calm' });
+  }
+  function applyFestaHeader() {
+    const top = $('.top');
+    if (!top) return;
+    const old = $('#festa-chip'); if (old) old.remove();
+    if (!FEST || !S.festa) { if (FEST) FEST.decorate(null); return; }
+    const f = S.festa;
+    const chip = h('button', { id: 'festa-chip', class: 'festa-chip', title: festaName(f), 'aria-label': festaName(f), translate: 'no',
+      onclick: (e) => {
+        const r = e.currentTarget.getBoundingClientRect();
+        FEST.celebrate(r.left + r.width / 2, r.bottom + 12);
+        toast(`${festaHello(f)}${festaLocal(f) ? ` — ${festaLocal(f)}` : ''}`);
+      } }, festaIcon(f));
+    top.insertBefore(chip, $('#net'));
+    FEST.decorate(top);
+  }
+  function previewFesta(f) {
+    if (!FEST) return;
+    S.festa = f;
+    FEST.start(f, { country: COUNTRY, motion: lsGet('filmes.festas', 'on') !== 'calm' });
+    applyFestaHeader();
+    go('inicio');
+    toast(`${festaHello(f)}`);
+  }
+  // Fila «filmes para esta época» no Início
+  function festaRail() {
+    const f = S.festa;
+    if (!f || !f.movies) return null;
+    const key = `filmes.festaFilmes.${f.id}.${LANG}.${COUNTRY}`;
+    const c = lsGet(key, null);
+    if ((!c || Date.now() - c.at > 864e5) && online() && !S.festaLoading && Date.now() - (S.festaFailAt || 0) > 10 * 60e3) {
+      S.festaLoading = true;
+      callFn('tmdb', { lang: LANG, region: COUNTRY, action: 'festa', ...f.movies })
+        .then((r) => { lsSet(key, { at: Date.now(), items: (r.results || []).slice(0, 20) }); render(); })
+        .catch(() => { S.festaFailAt = Date.now(); })
+        .finally(() => { S.festaLoading = false; });
+    }
+    const items = c ? c.items : [];
+    if (!items.length) return null;
+    const title = f.movies.country
+      ? `🎬 ${L('Cinema', 'Movies')} ${L(FEST.COUNTRIES[f.movies.country].ofPt, `from ${FEST.COUNTRIES[f.movies.country].en}`)} · ${festaName(f)}`
+      : `${isFlag(f.chip) ? '🎉' : f.chip} ${L('Para esta época', 'For the season')}: ${festaName(f)}`;
+    const r = rail(title, items.map((it) => tmdbCard(it, { ctx: 'h-fe' })));
+    r.setAttribute('translate', 'no');
+    return r;
+  }
+  function countryBox() {
+    const sel = h('select', { 'aria-label': L('País', 'Country'), onchange: () => { lsSet('filmes.country', sel.value); location.reload(); } },
+      ...Object.entries(FEST ? FEST.COUNTRIES : { PT: CTRY }).map(([k, c]) => h('option', { value: k }, L(c.pt, c.en))));
+    sel.value = COUNTRY;
+    return h('div', { class: 'stack', translate: 'no' },
+      h('p', { class: 'muted small' }, L('Muda os filmes nos cinemas, as estreias, onde ver e as festas da app.', 'Changes the movies in cinemas, releases, where to watch and the app\'s festivities.')),
+      sel);
+  }
+  function festasBox() {
+    if (!FEST) return h('p', { class: 'muted small' }, '—');
+    const pref = lsGet('filmes.festas', 'on');
+    const set = (v) => { lsSet('filmes.festas', v); location.reload(); };
+    const now = new Date();
+    const fmt = (d) => d.toLocaleDateString(LOCALE, { day: 'numeric', month: 'short' });
+    const rows = FEST.upcoming(COUNTRY, now).slice(0, 10).map(({ f, a, b }) => {
+      const isNow = now >= a && now <= new Date(b.getFullYear(), b.getMonth(), b.getDate() + 1);
+      return h('div', { class: `festa-row ${isNow ? 'now' : ''}` },
+        h('span', { class: 'fe' }, festaIcon(f)),
+        h('div', { class: 'fn' }, h('div', null, festaName(f)), h('div', { class: 'fd' }, +a === +b ? fmt(a) : `${fmt(a)} – ${fmt(b)}`, isNow ? ` · ${L('agora', 'now')} ✨` : '')),
+        pref === 'off' ? null : h('button', { class: 'btn ghost small', onclick: () => previewFesta(f) }, L('Experimentar', 'Try it')));
+    });
+    return h('div', { class: 'stack', translate: 'no' },
+      h('p', { class: 'muted small' }, L(`Perto das festas ${countryIn()}, a app muda de cor e ganha efeitos discretos — toca no fundo ou no botão da festa lá em cima.`,
+        `Around festivities ${countryIn()}, the app changes colour and gets subtle effects — tap the background or the festive button at the top.`)),
+      h('div', { class: 'seg' },
+        h('button', { class: pref === 'on' ? 'on' : '', onclick: () => set('on') }, L('✨ Com efeitos', '✨ Animated')),
+        h('button', { class: pref === 'calm' ? 'on' : '', onclick: () => set('calm') }, L('🎨 Só cores', '🎨 Colours only')),
+        h('button', { class: pref === 'off' ? 'on' : '', onclick: () => set('off') }, L('🚫 Desligados', '🚫 Off'))),
+      h('div', { class: 'festa-list' }, rows.length ? rows : h('p', { class: 'muted small' }, '—')));
+  }
+
   // Tradutor da interface (PT → EN): troca os textos no ecrã usando o dicionário em i18n.js
   function setupTranslator() {
     if (LANG !== 'en-US' || !window.FILMES_I18N) return;
     const D = window.FILMES_I18N.en;
     const exact = new Map(Object.entries(D.exact));
     const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const pats = D.patterns.map(([pt, en]) => [new RegExp('^' + pt.split(/\$\{[^}]*\}/).map(esc).join('(.+?)') + '$', 's'), en]);
+    // regras mais específicas (mais texto fixo) primeiro, para uma genérica não "apanhar" a frase errada
+    const lit = (pt) => pt.replace(/\$\{[^}]*\}/g, '').length;
+    const pats = [...D.patterns].sort((x, y) => lit(y[0]) - lit(x[0]))
+      .map(([pt, en]) => [new RegExp('^' + pt.split(/\$\{[^}]*\}/).map(esc).join('(.+?)') + '$', 's'), en]);
     const word = (g) => { const m = g.match(/^(\d+) (.+)$/); return m && D.words[m[2]] ? `${m[1]} ${D.words[m[2]]}` : null; };
     const trGroup = (g) => exact.get(g.trim()) ?? word(g) ?? g;
     const tr = (txt) => {
@@ -1919,6 +2166,7 @@
   }
   async function boot() {
     setupTranslator();
+    setupFestas();
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
     // Sem internet: abre com o que está guardado no dispositivo, mesmo que a sessão já tenha expirado
     // (renova-se sozinha quando voltar a internet).

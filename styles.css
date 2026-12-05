@@ -492,3 +492,262 @@ main { padding: 8px 18px 50px; max-width: 1340px; margin: 0 auto; }
 .tour-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--line2); transition: width .25s var(--ease), background .25s; }
 .tour-dots i.on { width: 18px; border-radius: 4px; background: var(--accent); }
 @media (prefers-reduced-motion: reduce) { .tour-spot, .tour-card { transition: none; } .tour-card.pop { animation: none; } }
+
+/* ---------- a meio / desisti ---------- */
+.badge.st-a { background: rgba(10, 132, 255, .92); color: #fff; }
+.badge.st-d { background: rgba(60, 60, 72, .92); color: #fff; }
+.prog { position: absolute; left: 0; right: 0; bottom: 0; height: 5px; background: rgba(255, 255, 255, .22); z-index: 1; }
+.prog i { display: block; height: 100%; background: #0a84ff; border-radius: 0 3px 3px 0; }
+.prog.gave-up i { background: #8a8a99; }
+.prog-box { margin: 4px 0 12px; }
+.prog-box .prog { position: relative; height: 8px; border-radius: 6px; overflow: hidden; margin-bottom: 6px; }
+.t-row { display: flex; align-items: center; gap: 8px; margin: 6px 0 12px; font-weight: 600; }
+.t-num { width: 76px; font-size: 1.3rem; text-align: center; padding: 10px 6px; }
+.t-range { width: 100%; accent-color: var(--accent); margin: 2px 0 6px; }
+.t-info { min-height: 1.2em; margin: 0 0 10px; }
+/* ---------- notas (TMDB / Rotten Tomatoes) ---------- */
+.scores { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 4px; }
+.sc { display: inline-flex; flex-direction: column; line-height: 1.15; padding: 6px 10px; border-radius: 12px; background: rgba(255, 255, 255, .06); border: 1px solid var(--line); }
+.sc b { font-size: .98rem; }
+.sc small { font-size: .66rem; color: var(--muted); letter-spacing: .02em; }
+.sc.fresh b { color: #ff6b5b; }
+.sc.rotten b { color: #9bd37a; }
+.sc-src { font-size: .72rem; color: var(--muted); }
+
+/* ---------- temas festivos ---------- */
+.festa-canvas { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 25; }
+html[data-festa] body {
+  background:
+    radial-gradient(900px 520px at 50% -12%, color-mix(in srgb, var(--festa1) 15%, transparent), transparent 70%),
+    radial-gradient(800px 560px at 105% 105%, color-mix(in srgb, var(--festa2) 11%, transparent), transparent 70%),
+    radial-gradient(1000px 600px at 0% -10%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 65%),
+    var(--bg);
+  background-attachment: fixed;
+}
+.festa-chip { border: 1px solid var(--line2); background: color-mix(in srgb, var(--festa1, #fff) 16%, rgba(255, 255, 255, .04)); width: 34px; height: 34px;
+  border-radius: 50%; display: grid; place-items: center; font-size: 1.05rem; cursor: pointer; flex: none; transition: transform .2s var(--ease);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--festa1, #fff) 35%, transparent); }
+.festa-chip:hover { transform: scale(1.08) rotate(-6deg); }
+.festa-chip:active { transform: scale(.94); }
+.festa-lights { position: absolute; left: 6px; right: 6px; bottom: -8px; height: 14px; display: flex; justify-content: space-between; pointer-events: none;
+  background: radial-gradient(120% 22px at 50% -6px, transparent 62%, rgba(255, 255, 255, .22) 64%, transparent 68%) 0 0 / 52px 14px repeat-x; }
+.festa-lights i { position: relative; width: 7px; height: 10px; border-radius: 45% 45% 50% 50%; background: var(--c); pointer-events: auto; cursor: pointer;
+  box-shadow: 0 0 6px var(--c), 0 0 12px color-mix(in srgb, var(--c) 60%, transparent); animation: twinkle 2.6s ease-in-out infinite alternate; }
+.festa-lights i::before { content: ''; position: absolute; left: 1px; right: 1px; top: -2px; height: 3px; border-radius: 1px; background: #556; }
+.festa-lights i::after { content: ''; position: absolute; inset: -10px -8px; }      /* área de toque maior */
+.festa-lights i:nth-child(even) { margin-top: 3px; }
+.festa-lights i.pop { animation: bulbpop .45s var(--ease); }
+@keyframes twinkle { from { opacity: .45; } to { opacity: 1; } }
+@keyframes bulbpop { 40% { transform: scale(1.7); filter: brightness(1.6); } }
+.festa-ribbon { position: absolute; left: 0; right: 0; top: 0; height: 3px; opacity: .9; pointer-events: none; }
+.festa-ribbon.bavaria { height: 4px; background: repeating-linear-gradient(135deg, #1e7fd6 0 7px, #ffffff 7px 14px); }
+.festa-hello { display: flex; align-items: center; gap: 10px; margin-top: 10px; padding: 8px 12px; border-radius: 12px; font-size: .9rem;
+  background: color-mix(in srgb, var(--festa1, #fff) 12%, rgba(255, 255, 255, .03)); border: 1px solid var(--line); }
+.festa-hello .lp { color: var(--muted); font-style: italic; }
+.festa-list { display: grid; gap: 6px; margin-top: 10px; }
+.festa-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 12px; background: rgba(255, 255, 255, .03); border: 1px solid var(--line); }
+.festa-row .fe { font-size: 1.2rem; width: 28px; text-align: center; }
+.festa-row .fn { flex: 1; min-width: 0; }
+.festa-row .fd { font-size: .78rem; color: var(--muted); }
+.festa-row.now { border-color: color-mix(in srgb, var(--festa1, var(--accent)) 60%, transparent); }
+@media (prefers-reduced-motion: reduce) { .festa-lights i { animation: none; opacity: .9; } .festa-chip { transition: none; } }
+.mini-flag { display: inline-block; width: 18px; height: 18px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .25); vertical-align: middle; }
+.festa-chip .mini-flag { width: 20px; height: 20px; }
+
+/* =====================================================================
+   VISUAL FESTIVO DA INTERFACE — a disposição fica igual, só ganha "toque"
+   ===================================================================== */
+html[data-festa-style] .btn, html[data-festa-style] .welcome, html[data-festa-style] .set-card,
+html[data-festa-style] .notice, html[data-festa-style] .seg { position: relative; }
+html[data-festa-style] .tab.on::after { background: var(--flagline); }
+
+/* ---------- ❄️ NATAL: neve em cima dos botões e cartões, gelo e aurora ---------- */
+html[data-festa-style~="snow"] .btn::before,
+html[data-festa-style~="snow"] .welcome::before,
+html[data-festa-style~="snow"] .set-card::before,
+html[data-festa-style~="snow"] .notice::before,
+html[data-festa-style~="snow"] .seg::before,
+html[data-festa-style~="snow"] .hero::before,
+html[data-festa-style~="snow"] .modal-head::before {
+  content: ''; position: absolute; left: 3px; right: 3px; top: -9px; height: 16px; z-index: 2; pointer-events: none;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 16' preserveAspectRatio='none'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%23ffffff'/%3E%3Cstop offset='.7' stop-color='%23f1f6fd'/%3E%3Cstop offset='1' stop-color='%23cfdff3'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M0 16V10C3 5 9 4 13 7C16 2 25 1 29 6C32 3 39 3 42 7C45 4 52 3 56 7C59 5 62 6 64 10V16Z' fill='url(%23g)'/%3E%3Cpath d='M14 7.5C17 4 24 3.4 27.5 6.6M43 7.4C46 5 51 4.6 54.5 7.2' stroke='%23ffffff' stroke-width='1.2' fill='none' opacity='.9'/%3E%3C/svg%3E") 0 0 / 64px 100% repeat-x;
+  border-radius: 14px 14px 7px 7px;
+  filter: drop-shadow(0 2px 1.5px rgba(0, 0, 0, .35)) drop-shadow(0 0 6px rgba(200, 225, 255, .25));
+}
+html[data-festa-style~="snow"] .btn.small::before { top: -7px; height: 12px; background-size: 48px 100%; }
+html[data-festa-style~="snow"] .welcome::before, html[data-festa-style~="snow"] .set-card::before { top: -11px; height: 19px; left: 10px; right: 10px; background-size: 84px 100%; }
+html[data-festa-style~="snow"] .hero::before, html[data-festa-style~="snow"] .modal-head::before { top: 0; left: 0; right: 0; border-radius: 0; }
+/* gelo: brilho frio nas bordas */
+html[data-festa-style~="snow"] .welcome, html[data-festa-style~="snow"] .set-card, html[data-festa-style~="snow"] .notice, html[data-festa-style~="snow"] .hero {
+  border-color: rgba(205, 228, 255, .26);
+  box-shadow: inset 0 0 0 1px rgba(210, 232, 255, .06), inset 0 -26px 40px -34px rgba(190, 220, 255, .55), var(--shadow);
+}
+/* "shader" de aurora boreal no cartão de boas-vindas e no topo da lista */
+html[data-festa-style~="snow"] .welcome::after, html[data-festa-style~="snow"] .hero::after {
+  content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; mix-blend-mode: screen;
+  background: linear-gradient(115deg, transparent 18%, rgba(110, 255, 200, .10) 34%, rgba(120, 165, 255, .13) 48%, rgba(255, 120, 200, .07) 58%, transparent 72%);
+  background-size: 260% 100%; animation: aurora 11s ease-in-out infinite alternate;
+}
+@keyframes aurora { from { background-position: 0% 0; } to { background-position: 100% 0; } }
+/* bengala de Natal no separador ativo e nas barras de progresso */
+html[data-festa-style~="snow"] .tab.on::after, html[data-festa-style~="snow"] .prog:not(.gave-up) i {
+  background: repeating-linear-gradient(135deg, #e8232f 0 6px, #ffffff 6px 12px);
+}
+html[data-festa-style~="snow"] .card:hover .poster-wrap, html[data-festa-style~="snow"] .card:focus-visible .poster-wrap {
+  box-shadow: 0 18px 40px rgba(0, 0, 0, .6), 0 0 0 2px rgba(200, 228, 255, .75), 0 0 26px rgba(170, 210, 255, .35);
+}
+
+/* ---------- ✨ OURO (Ano Novo, 14 Juillet, 4 de Julho…): brilho dourado a passar ---------- */
+html[data-festa-style~="gold"] .btn::before, html[data-festa-style~="gold"] .seg button.on::before {
+  content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background: linear-gradient(110deg, transparent 38%, rgba(255, 236, 170, .55) 50%, transparent 62%) no-repeat;
+  background-size: 260% 100%; background-position: 160% 0; animation: sheen 5.5s ease-in-out infinite;
+}
+html[data-festa-style~="gold"] .seg button.on { position: relative; }
+@keyframes sheen { 0%, 62% { background-position: 160% 0; } 100% { background-position: -60% 0; } }
+html[data-festa-style~="gold"] .welcome, html[data-festa-style~="gold"] .set-card, html[data-festa-style~="gold"] .notice, html[data-festa-style~="gold"] .hero {
+  border-color: rgba(255, 212, 120, .32); box-shadow: inset 0 0 30px -18px rgba(255, 210, 120, .5), var(--shadow);
+}
+html[data-festa-style~="gold"] .welcome::after, html[data-festa-style~="gold"] .hero::after {
+  content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background:
+    radial-gradient(circle at 12% 22%, rgba(255, 220, 140, .9) 0 1px, transparent 1.6px),
+    radial-gradient(circle at 68% 18%, rgba(255, 255, 255, .8) 0 1px, transparent 1.6px),
+    radial-gradient(circle at 86% 64%, rgba(255, 220, 140, .9) 0 1.2px, transparent 1.8px),
+    radial-gradient(circle at 38% 80%, rgba(255, 255, 255, .7) 0 1px, transparent 1.6px);
+  background-size: 140px 90px; animation: glitter 3.2s ease-in-out infinite alternate;
+}
+@keyframes glitter { from { opacity: .35; } to { opacity: 1; } }
+html[data-festa-style~="gold"]:not([data-festa-style~="flag"]) .tab.on::after { background: linear-gradient(90deg, #b8860b, #ffe08a, #b8860b); }
+
+/* ---------- 🎃 HALLOWEEN: teias nos cantos e botões a "derreter" ---------- */
+html[data-festa-style~="spooky"] .welcome::after, html[data-festa-style~="spooky"] .set-card::after, html[data-festa-style~="spooky"] .hero::after, html[data-festa-style~="spooky"] .notice::after {
+  content: ''; position: absolute; top: 0; right: 0; width: 64px; height: 64px; pointer-events: none; opacity: .55; border-top-right-radius: inherit;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 60 60' fill='none' stroke='white' stroke-width='.7'%3E%3Cpath d='M60 0H0M60 0L6 24M60 0L24 44M60 0L44 58M60 0V60'/%3E%3Cpath d='M49 0Q51 5 55 4Q53 9 58 11Q57 13 60 14M37 0Q41 10 47 9Q44 17 51 20Q49 27 57 29Q58 31 60 31M24 0Q29 14 37 14Q33 26 42 30Q40 40 50 43Q51 50 59 48'/%3E%3C/svg%3E") no-repeat top right / contain;
+}
+html[data-festa-style~="spooky"] .notice::after { width: 40px; height: 40px; }
+html[data-festa-style~="spooky"] .btn:not(.ghost)::before {
+  content: ''; position: absolute; left: 10px; right: 10px; bottom: -7px; height: 9px; pointer-events: none;
+  background:
+    radial-gradient(4px 6px at 12% 0, #ff7a1a 96%, transparent),
+    radial-gradient(3px 8px at 37% 0, #ff7a1a 96%, transparent),
+    radial-gradient(3px 4px at 64% 0, #ff7a1a 96%, transparent),
+    radial-gradient(4px 7px at 88% 0, #ff7a1a 96%, transparent);
+  filter: drop-shadow(0 0 4px rgba(255, 122, 26, .5));
+}
+html[data-festa-style~="spooky"] .btn:not(.ghost) { box-shadow: 0 8px 26px rgba(255, 117, 24, .35), 0 0 0 1px rgba(255, 140, 50, .25); }
+html[data-festa-style~="spooky"] .welcome, html[data-festa-style~="spooky"] .hero, html[data-festa-style~="spooky"] .set-card {
+  box-shadow: 0 0 40px -18px rgba(150, 70, 255, .55), inset 0 -30px 50px -40px rgba(255, 117, 24, .6), var(--shadow);
+}
+html[data-festa-style~="spooky"] .tab.on::after { background: linear-gradient(90deg, #ff7518, #8a2be2); }
+html[data-festa-style~="spooky"] .card:hover .poster-wrap { box-shadow: 0 18px 40px rgba(0, 0, 0, .6), 0 0 0 2px rgba(140, 255, 120, .55), 0 0 26px rgba(120, 255, 100, .25); }
+
+/* ---------- 💘 NAMORADOS: corações discretos ---------- */
+html[data-festa-style~="love"] .btn:not(.ghost)::before {
+  content: '♥'; position: absolute; top: -8px; right: -5px; font-size: 14px; line-height: 1; color: #ff6fa3; pointer-events: none;
+  text-shadow: 0 0 8px rgba(255, 111, 163, .8); animation: beat 1.6s ease-in-out infinite;
+}
+@keyframes beat { 0%, 60%, 100% { transform: scale(1); } 20% { transform: scale(1.25); } 40% { transform: scale(.95); } }
+html[data-festa-style~="love"] .welcome::after, html[data-festa-style~="love"] .hero::after {
+  content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: .3;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='90' height='70'%3E%3Cpath d='M18 20c-2-4-9-3-9 2 0 4 5 7 9 10 4-3 9-6 9-10 0-5-7-6-9-2z' fill='%23ff6fa3' opacity='.35'/%3E%3Cpath d='M66 50c-1.4-2.6-6-2-6 1.4 0 2.6 3.4 4.6 6 6.6 2.6-2 6-4 6-6.6 0-3.4-4.6-4-6-1.4z' fill='%23ffb3cf' opacity='.35'/%3E%3C/svg%3E");
+}
+html[data-festa-style~="love"] .welcome, html[data-festa-style~="love"] .set-card, html[data-festa-style~="love"] .hero { border-color: rgba(255, 140, 185, .3); box-shadow: 0 0 34px -16px rgba(255, 90, 150, .55), var(--shadow); }
+html[data-festa-style~="love"] .tab.on::after { background: linear-gradient(90deg, #ff4d8d, #ffb3cf); }
+
+/* ---------- 🎭 CARNAVAL: confettis e serpentinas ---------- */
+html[data-festa-style~="confetti"] .welcome::after, html[data-festa-style~="confetti"] .hero::after, html[data-festa-style~="confetti"] .set-card::after {
+  content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: .4;
+  background:
+    radial-gradient(circle at 8% 15%, #ff3d7f 0 2.5px, transparent 3px), radial-gradient(circle at 22% 70%, #ffd400 0 2px, transparent 2.5px),
+    radial-gradient(circle at 47% 28%, #00d1b2 0 2px, transparent 2.5px), radial-gradient(circle at 71% 82%, #7c5cff 0 2.5px, transparent 3px),
+    radial-gradient(circle at 90% 30%, #ff8a00 0 2px, transparent 2.5px);
+  background-size: 160px 110px;
+}
+html[data-festa-style~="confetti"] .btn::before {
+  content: ''; position: absolute; left: 8px; right: 8px; bottom: 2px; height: 3px; border-radius: 3px; pointer-events: none;
+  background: linear-gradient(90deg, #ff3d7f, #ffd400, #00d1b2, #7c5cff, #ff8a00, #ff3d7f); background-size: 200% 100%; animation: serpent 4s linear infinite;
+}
+@keyframes serpent { to { background-position: 200% 0; } }
+html[data-festa-style~="confetti"] .tab.on::after { background: linear-gradient(90deg, #ff3d7f, #ffd400, #00d1b2, #7c5cff); }
+
+/* ---------- 🏳️ DIAS NACIONAIS: as cores da bandeira do país ---------- */
+html[data-festa-style~="flag"] .welcome::before, html[data-festa-style~="flag"] .set-card::before, html[data-festa-style~="flag"] .hero::before, html[data-festa-style~="flag"] .notice::before {
+  content: ''; position: absolute; left: 18px; right: 18px; top: -1px; height: 3px; border-radius: 0 0 3px 3px; background: var(--flagline); pointer-events: none; opacity: .9;
+}
+html[data-festa-style~="flag"]:not([data-festa-style~="gold"]) .btn:not(.ghost)::before {
+  content: ''; position: absolute; left: 10px; right: 10px; bottom: 0; height: 3px; border-radius: 3px 3px 0 0; background: var(--flagline); pointer-events: none; opacity: .95;
+}
+html[data-festa-style~="flag"]:not([data-festa-style~="cravo"]) .welcome::after {
+  content: ''; position: absolute; right: -40px; top: -40px; left: auto; bottom: auto; inset-inline-start: auto; width: 180px; height: 180px; border-radius: 50%;
+  background: var(--flag); opacity: .08; pointer-events: none; animation: none; mix-blend-mode: normal;
+}
+html[data-festa-style~="flag"] .welcome { overflow: hidden; }
+html[data-festa-style~="flag"] .welcome::before { top: 0; }
+html[data-festa-style~="flag"] .seg button.on { box-shadow: 0 6px 18px color-mix(in srgb, var(--festa1) 35%, transparent), inset 0 -3px 0 color-mix(in srgb, var(--festa1) 80%, transparent); }
+/* 25 de Abril: um cravo no canto */
+html[data-festa-style~="cravo"] .welcome::after {
+  content: ''; position: absolute; right: 14px; top: 10px; width: 46px; height: 64px; pointer-events: none; opacity: .9; transform: rotate(14deg);
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 46 64'%3E%3Cpath d='M23 20Q27 40 21 63' stroke='%232f8f3a' stroke-width='2.4' fill='none' stroke-linecap='round'/%3E%3Cellipse cx='29' cy='44' rx='6' ry='2.4' fill='%232f8f3a' transform='rotate(-35 29 44)'/%3E%3Cg fill='%23e0242b'%3E%3Ccircle cx='23' cy='10' r='6'/%3E%3Ccircle cx='16' cy='14' r='6'/%3E%3Ccircle cx='30' cy='14' r='6'/%3E%3Ccircle cx='19' cy='20' r='5.5'/%3E%3Ccircle cx='27' cy='20' r='5.5'/%3E%3C/g%3E%3Ccircle cx='23' cy='15' r='4' fill='%23b5121b'/%3E%3C/svg%3E") no-repeat center / contain;
+  filter: drop-shadow(0 4px 8px rgba(0, 0, 0, .4));
+}
+
+/* ---------- 🔥 BONFIRE NIGHT: brasas ---------- */
+html[data-festa-style~="ember"] .welcome, html[data-festa-style~="ember"] .set-card, html[data-festa-style~="ember"] .hero, html[data-festa-style~="ember"] .notice {
+  box-shadow: inset 0 -34px 46px -34px rgba(255, 110, 20, .65), var(--shadow); border-color: rgba(255, 150, 60, .25);
+}
+html[data-festa-style~="ember"] .btn:not(.ghost) { animation: ember 2.8s ease-in-out infinite alternate; }
+@keyframes ember { from { box-shadow: 0 8px 22px rgba(255, 110, 20, .25); } to { box-shadow: 0 8px 30px rgba(255, 140, 40, .55); } }
+html[data-festa-style~="ember"] .tab.on::after { background: linear-gradient(90deg, #ff4d2e, #ffb347); }
+
+/* ---------- 🍂 OUTONO (Thanksgiving): folhas nos cantos ---------- */
+html[data-festa-style~="autumn"] .btn:not(.ghost)::before {
+  content: '🍁'; position: absolute; top: -9px; left: -6px; font-size: 14px; line-height: 1; transform: rotate(-24deg); pointer-events: none;
+}
+html[data-festa-style~="autumn"] .welcome::after, html[data-festa-style~="autumn"] .set-card::after, html[data-festa-style~="autumn"] .hero::after {
+  content: '🍂'; position: absolute; right: 12px; bottom: 8px; font-size: 22px; opacity: .6; transform: rotate(18deg); pointer-events: none;
+}
+html[data-festa-style~="autumn"] .welcome, html[data-festa-style~="autumn"] .set-card, html[data-festa-style~="autumn"] .hero { border-color: rgba(230, 150, 70, .3); box-shadow: inset 0 -30px 44px -36px rgba(210, 105, 30, .6), var(--shadow); }
+html[data-festa-style~="autumn"] .tab.on::after { background: linear-gradient(90deg, #d2691e, #f4a460); }
+
+/* ---------- 🥨 OKTOBERFEST: losangos da Baviera ---------- */
+html[data-festa-style~="bavaria"] .welcome::before, html[data-festa-style~="bavaria"] .set-card::before, html[data-festa-style~="bavaria"] .hero::before, html[data-festa-style~="bavaria"] .notice::before {
+  content: ''; position: absolute; left: 16px; right: 16px; top: 0; height: 5px; pointer-events: none; border-radius: 0 0 4px 4px;
+  background: repeating-linear-gradient(135deg, #1e7fd6 0 6px, #ffffff 6px 12px);
+}
+html[data-festa-style~="bavaria"] .btn:not(.ghost)::before {
+  content: ''; position: absolute; left: 10px; right: 10px; bottom: 0; height: 3px; pointer-events: none; background: repeating-linear-gradient(135deg, #1e7fd6 0 5px, #fff 5px 10px);
+}
+html[data-festa-style~="bavaria"] .welcome::after { content: '🥨'; position: absolute; right: 14px; top: 12px; font-size: 30px; opacity: .8; transform: rotate(-12deg); pointer-events: none; }
+html[data-festa-style~="bavaria"] .tab.on::after { background: repeating-linear-gradient(135deg, #1e7fd6 0 5px, #fff 5px 10px); }
+
+/* ---------- 🎶 FÊTE DE LA MUSIQUE: pauta e notas ---------- */
+html[data-festa-style~="music"] .welcome::after, html[data-festa-style~="music"] .hero::after {
+  content: ''; position: absolute; left: 0; right: 0; bottom: 12px; height: 45px; pointer-events: none; opacity: .12;
+  background: repeating-linear-gradient(#fff 0 1px, transparent 1px 11px);
+}
+html[data-festa-style~="music"] .btn:not(.ghost)::before {
+  content: '♪'; position: absolute; top: -12px; right: 4px; font-size: 15px; font-weight: 800; color: #b9a6ff; pointer-events: none; animation: bob 2.4s ease-in-out infinite;
+}
+@keyframes bob { 50% { transform: translateY(-4px) rotate(10deg); } }
+html[data-festa-style~="music"] .tab.on::after { background: linear-gradient(90deg, #7c5cff, #00d1b2); }
+
+/* ---------- 🍅 TOMATINA: salpicos de tomate ---------- */
+html[data-festa-style~="tomato"] .welcome::after, html[data-festa-style~="tomato"] .set-card::after, html[data-festa-style~="tomato"] .hero::after {
+  content: ''; position: absolute; right: 10px; top: 8px; width: 70px; height: 54px; pointer-events: none; opacity: .55;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 70 54'%3E%3Cg fill='%23e0362b'%3E%3Cpath d='M30 10c8-4 18 2 18 10s4 12-4 16-14 6-20 2-10-8-8-16 6-10 14-12z'/%3E%3Ccircle cx='56' cy='12' r='3.5'/%3E%3Ccircle cx='60' cy='30' r='2.4'/%3E%3Ccircle cx='12' cy='40' r='3'/%3E%3Ccircle cx='8' cy='18' r='2'/%3E%3Ccircle cx='42' cy='48' r='2.6'/%3E%3C/g%3E%3C/svg%3E") no-repeat center / contain;
+}
+html[data-festa-style~="tomato"] .btn:not(.ghost)::before {
+  content: ''; position: absolute; top: -4px; right: 8px; width: 10px; height: 8px; border-radius: 50% 60% 45% 55%; background: #e0362b; pointer-events: none; box-shadow: 9px 3px 0 -2px #e0362b;
+}
+html[data-festa-style~="tomato"] .tab.on::after { background: linear-gradient(90deg, #e63b2e, #ff9a8a); }
+
+/* neve na barra de baixo (telemóvel) */
+@media (max-width: 720px) {
+  html[data-festa-style~="snow"] #tabs { overflow: visible; }
+  html[data-festa-style~="snow"] #tabs::before {
+    content: ''; position: absolute; left: 14px; right: 14px; top: -9px; height: 15px; pointer-events: none; z-index: 2;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 16' preserveAspectRatio='none'%3E%3Cpath d='M0 16V10C3 5 9 4 13 7C16 2 25 1 29 6C32 3 39 3 42 7C45 4 52 3 56 7C59 5 62 6 64 10V16Z' fill='%23f3f8ff'/%3E%3C/svg%3E") 0 0 / 70px 100% repeat-x;
+    border-radius: 14px 14px 6px 6px; filter: drop-shadow(0 2px 1.5px rgba(0, 0, 0, .35));
+  }
+}
