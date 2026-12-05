@@ -14,7 +14,7 @@
     auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'filmes-auth' },
   });
 
-  const VERSION = '1.3.1';
+  const VERSION = '1.4.0';
   const SAFE_PATH = /^\/[A-Za-z0-9_.-]+$/;
   const imgUrl = (p, size = 'w342') => (p && SAFE_PATH.test(p) ? `https://image.tmdb.org/t/p/${size}${p}` : null);
 
@@ -575,7 +575,15 @@
       }
       showPending(res);
     } catch (e) {
-      authScreen(h('p', { class: 'err' }, e.message), h('button', { class: 'btn ghost full', onclick: logout }, 'Sair'));
+      if (/^BLOQUEADO:/.test(e.message)) {
+        authScreen(h('div', { class: 'pending-ico' }, '🔒'), h('h2', { class: 'center' }, 'Novos dispositivos bloqueados'),
+          h('p', { class: 'center' }, 'Por segurança, esta conta não está a aceitar dispositivos novos neste momento (alguém recusou um pedido de entrada).'),
+          h('p', { class: 'center muted small' }, 'Se és tu: abre a app num dispositivo já aprovado → ⚙️ Definições → Dispositivos → Desbloquear. Ou entra com a verificação em 2 passos, se a tiveres ligada.'),
+          h('button', { class: 'btn ghost full', onclick: logout }, 'Sair'));
+      } else {
+        authScreen(h('div', { class: 'pending-ico' }, '⏳'), h('p', { class: 'center' }, e.message),
+          h('button', { class: 'btn ghost full', onclick: logout }, 'Sair'));
+      }
     } finally { S.ensuring = false; }
   }
   function showPending(res) {
@@ -584,9 +592,9 @@
     authScreen(
       h('div', { class: 'pending-ico' }, '🛡️'),
       h('h2', { class: 'center' }, 'Novo dispositivo'),
-      h('p', { class: 'center' }, 'Para tua segurança, abre a app num dispositivo onde já tenhas entrado e carrega em ', h('strong', null, 'Aprovar'), '.'),
+      h('p', { class: 'center' }, 'Para tua segurança, abre a app num dispositivo onde já tenhas entrado e toca no ', h('strong', null, 'número certo'), '.'),
       h('div', { class: 'pair-code', 'aria-label': 'Código de confirmação' }, String(res.code)),
-      h('p', { class: 'muted center small' }, 'Confirma que o código no outro dispositivo é o mesmo.'),
+      h('p', { class: 'muted center small' }, 'No outro dispositivo vão aparecer 3 números: toca neste.'),
       status,
       h('div', { class: 'spinner' }),
       h('details', { class: 'small muted' }, h('summary', null, 'Perdeste todos os teus dispositivos?'),
@@ -646,29 +654,35 @@
       if (S.alerted.has(r.id)) continue;
       if (Date.now() - Date.parse(r.created_at) > 15 * 60e3) continue;
       S.alerted.add(r.id);
-      const answer = async (ok) => {
+      const answer = async (ok, code) => {
         try {
-          const res = await rpc('approve_request', { p_id: r.id, p_approve: ok });
+          const res = await rpc('approve_request', { p_id: r.id, p_approve: ok, p_code: code ?? null });
           close();
           if (res === 'approved') toast(`✅ «${r.device_name}» aprovado`);
           else if (res === 'expired') toast('O pedido já tinha expirado.', 'warn');
-          else { toast('⛔ Entrada recusada'); if (!ok) securityHint(); }
+          else if (res === 'wrong_code') { toast('⛔ Número errado — pedido recusado e novos dispositivos bloqueados 24 h', 'warn', 6000); securityHint(true); }
+          else { toast('⛔ Entrada recusada e novos dispositivos bloqueados 24 h', 'ok', 5000); securityHint(false); }
+          if (S.views.definicoes) S.views.definicoes.update();
         } catch (e) { toast(e.message, 'err'); }
       };
+      // 3 números: o certo + 2 diferentes, por ordem aleatória
+      const opts = [r.code];
+      while (opts.length < 3) { const n = 10 + Math.floor(Math.random() * 90); if (!opts.includes(n)) opts.push(n); }
+      opts.sort(() => Math.random() - 0.5);
       const close = modal('🛡️ Novo dispositivo', h('div', { class: 'stack center' },
         h('p', null, 'Alguém está a tentar entrar na ', h('strong', null, 'tua conta'), ' num dispositivo novo:'),
-        h('div', { class: 'dev-card' }, h('div', { class: 'dev-name' }, `💻 ${r.device_name}`), h('div', { class: 'muted small' }, fmtDate(r.created_at))),
-        h('p', { class: 'small muted' }, 'Código no outro ecrã:'),
-        h('div', { class: 'pair-code' }, String(r.code)),
-        h('p', null, h('strong', null, 'Foste tu?')),
-        h('div', { class: 'row center wrap' },
-          h('button', { class: 'btn danger', onclick: () => answer(false) }, '⛔ Não fui eu — bloquear'),
-          h('button', { class: 'btn', onclick: () => answer(true) }, '✅ Fui eu — aprovar'))));
+        h('div', { class: 'dev-card' }, h('div', { class: 'dev-name center' }, `💻 ${r.device_name}`), h('div', { class: 'muted small' }, fmtDate(r.created_at))),
+        h('p', null, h('strong', null, 'Foste tu?'), ' Então toca no número que aparece no ecrã do dispositivo novo:'),
+        h('div', { class: 'num-pick' }, opts.map((n) => h('button', { class: 'num-btn', onclick: () => answer(true, n) }, String(n)))),
+        h('p', { class: 'muted tiny' }, 'Escolher o número errado recusa o pedido.'),
+        h('button', { class: 'btn danger full', onclick: () => answer(false) }, '⛔ Não fui eu — bloquear')));
     }
   }
-  function securityHint() {
+  function securityHint(wrong) {
     modal('🔐 Protege a tua conta', h('div', { class: 'stack' },
-      h('p', null, 'Se não foste tu, alguém sabe a tua password. Muda-a já e liga a verificação em 2 passos.'),
+      h('p', null, wrong ? 'Escolheste um número diferente do que aparecia no outro ecrã, por isso recusámos a entrada.' : 'Recusámos a entrada e expulsámos esse dispositivo.'),
+      h('p', null, 'Durante 24 h não chegam novos pedidos de entrada (podes desbloquear em Definições → Dispositivos). ',
+        h('strong', null, 'Se não foste tu, alguém sabe a tua password: muda-a já'), ' e liga a verificação em 2 passos.'),
       h('button', { class: 'btn', onclick: () => { document.querySelector('.modal-wrap:last-child .icon-btn').click(); S.tab = 'definicoes'; render('nav'); } }, 'Ir às Definições')));
   }
 
@@ -1285,8 +1299,16 @@
       let list;
       try { list = await q(sb.from('devices').select('id,name,created_at,last_used').order('last_used', { ascending: false })); }
       catch { fill(box, h('p', { class: 'muted' }, '📴 Precisas de internet para ver os dispositivos.')); return; }
+      let blocked = null;
+      try { blocked = (await rpc('my_access')).devices_blocked_until; } catch { /* sem rede */ }
       fill(box,
-        h('p', { class: 'muted small' }, 'Saber a tua password não chega para entrar: um dispositivo novo tem de ser aprovado aqui, num destes.'),
+        blocked ? h('div', { class: 'banner off', style: { margin: '0' } },
+          h('div', null, `🔒 Novos dispositivos bloqueados até ${fmtDate(blocked)} (alguém recusou um pedido de entrada).`),
+          h('button', { class: 'btn small', style: { 'margin-top': '8px' }, onclick: async () => {
+            if (!(await confirmBox('Desbloquear a entrada de novos dispositivos? Faz isto só se fores tu a querer adicionar um dispositivo.', 'Desbloquear'))) return;
+            try { await rpc('unblock_new_devices'); toast('🔓 Desbloqueado'); S.views.definicoes.update(); } catch (e) { toast(e.message, 'err'); }
+          } }, '🔓 Desbloquear')) : null,
+        h('p', { class: 'muted small' }, 'Saber a tua password não chega para entrar: um dispositivo novo tem de ser aprovado aqui, num destes, escolhendo o número certo.'),
         list.map((d) => {
           const me = d.id === S.deviceId;
           return h('div', { class: `dev-row ${me ? 'me' : ''}` },

@@ -374,3 +374,8 @@ main { padding: 8px 18px 50px; max-width: 1340px; margin: 0 auto; }
 .meter[data-s="2"] i { width: 50%; background: var(--warn); }
 .meter[data-s="3"] i { width: 75%; background: #b6d94c; }
 .meter[data-s="4"] i { width: 100%; background: var(--ok); }
+
+.num-pick { display: flex; gap: 12px; justify-content: center; margin: 4px 0; }
+.num-btn { width: 84px; height: 84px; border-radius: 22px; font: inherit; font-size: 2rem; font-weight: 800; color: #fff; cursor: pointer;
+  background: rgba(255, 255, 255, .06); border: 1px solid var(--line2); transition: transform .12s var(--ease), background .15s, border-color .15s; font-variant-numeric: tabular-nums; }
+.num-btn:hover { transform: translateY(-2px); background: color-mix(in srgb, var(--accent) 25%, transparent); border-color: var(--accent); }
