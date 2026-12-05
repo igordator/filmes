@@ -1,0 +1,28 @@
+SONS DA APP FILMES
+==================
+Todos os sons desta pasta foram feitos por nós a partir de gravações de DOMÍNIO PÚBLICO (CC0 1.0).
+Nenhum é usado tal como veio: mudámos o tom e a velocidade, juntámos várias gravações em camadas,
+aplicámos filtros, eco/reverberação, cortes e fades (script: build.py, guardado fora do repositório).
+
+Origens (todas CC0 1.0 — https://creativecommons.org/publicdomain/zero/1.0/):
+- Kenney.nl — packs "Interface Sounds", "Impact Sounds", "Sci-Fi Sounds", "RPG Audio",
+  "Casino Audio" e "Music Jingles" (espelho: github.com/Mcamento8/open-game-sfx-index)
+- OpenGameArt — "Different steps on wood, stone, leaves, gravel and mud" (TinyWorlds)
+- code4fukui/sound-cc0 (github.com/code4fukui/sound-cc0) — bell1, cracker1, cracker2
+
+guizos ........ vidros (Kenney) +19 semitons, 14 toques espalhados, passa-altos, reverb
+natal ......... guizos longos + sino (code4fukui) em arpejo, reverb
+tim ........... vidro (Kenney) uma oitava acima (a app muda o tom por lâmpada)
+fogo .......... explosão grave filtrada (Kenney Sci-Fi) + crepitar de fichas (Kenney Casino) agudíssimas
+fogo-grande ... laser invertido com tom a subir + estouro + crepitar longo
+asas .......... tecido (Kenney RPG) acelerado e repetido
+assombrado .... rangido (Kenney RPG) + sino 14 semitons abaixo + brilho invertido
+pop ........... bombinha (code4fukui) encurtada e mais aguda + "papelinhos"
+plim / amor ... pluck (Kenney) a dois tons / pizzicato (Kenney Jingles) +3 semitons
+carnaval ...... bombinha grande + tambor de aço (Kenney Jingles) +2 semitons
+nacional ...... bombinha + fanfarra (Kenney Jingles) +2 semitons com eco
+splat(s) ...... gosma (Kenney Sci-Fi) + pancada mole (Kenney Impact) mais graves
+brinde(-grande) dois copos (Kenney Impact) desfasados (+ sax -2 semitons)
+nota / musica . pluck (a app toca uma escala) / pizzicato +1 semitom
+folhas/outono . passos em folhas (TinyWorlds) acelerados + pizzicato
+brasas ........ neve e folhas muito aceleradas, espalhadas

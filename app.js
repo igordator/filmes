@@ -14,7 +14,7 @@
     auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'filmes-auth' },
   });
 
-  const VERSION = '2.1.0';
+  const VERSION = '2.2.0';
   // Idioma escolhido neste dispositivo (app + títulos/descrições dos filmes)
   const LANG = (() => { try { const l = JSON.parse(localStorage.getItem('filmes.lang')); return l === 'en-US' ? 'en-US' : 'pt-PT'; } catch { return 'pt-PT'; } })();
   const LOCALE = LANG === 'en-US' ? 'en-GB' : 'pt-PT';
@@ -1356,8 +1356,7 @@
               h('p', null, !p ? 'Cria a tua primeira lista para começar.'
                 : toSee.length ? `Há ${plural(toSee.length, 'filme', 'filmes')} por ver em ${p.emoji} ${p.name}.`
                   : `A lista ${p.emoji} ${p.name} está vazia — vamos encontrar filmes?`),
-              S.festa ? h('div', { class: 'festa-hello', translate: 'no' }, h('span', null, festaHello(S.festa)),
-                festaLocal(S.festa) ? h('span', { class: 'lp' }, festaLocal(S.festa)) : null) : null),
+              S.festa ? festaHelloEl() : null),
             h('div', { class: 'quick' },
               toSee.length ? h('button', { class: 'btn big', onclick: () => randomPick(toSee) }, '🎲 O que vemos hoje?') : null,
               h('button', { class: `btn big ${toSee.length ? 'ghost' : ''}`, onclick: () => go('explorar') }, '🧭 Explorar filmes'))),
@@ -1696,6 +1695,8 @@
       h('p', { class: 'small' }, h('strong', null, 'This product uses the TMDB API but is not endorsed or certified by TMDB.'),
         ' (Este produto usa a API do TMDB mas não é apoiado nem certificado pelo TMDB.)'),
       h('p', { class: 'small' }, 'Informação sobre onde ver (streaming, aluguer, compra): ', h('a', { href: 'https://www.justwatch.com', target: '_blank', rel: 'noopener noreferrer' }, 'JustWatch'), ', através do TMDB.'),
+      h('p', { class: 'small', translate: 'no' }, L('Sons festivos: feitos por nós a partir de gravações de domínio público (CC0) de Kenney.nl, OpenGameArt (SubspaceAudio, TinyWorlds) e code4fukui — mudámos o tom e a velocidade, misturámo-las e juntámos filtros e eco.',
+        'Festive sounds: made by us from public-domain (CC0) recordings by Kenney.nl, OpenGameArt (SubspaceAudio, TinyWorlds) and code4fukui — we changed their pitch and speed, layered them and added filters and echo.')),
       h('p', { class: 'small' }, 'Notas Tomatometer e Popcornmeter: ', h('a', { href: 'https://www.rottentomatoes.com', target: '_blank', rel: 'noopener noreferrer' }, 'Rotten Tomatoes'), ', através do ', h('a', { href: 'https://mdblist.com', target: '_blank', rel: 'noopener noreferrer' }, 'MDBList'), '.'),
       h('details', null, h('summary', null, 'Aviso legal'),
         h('ul', { class: 'small muted' },
@@ -2039,7 +2040,34 @@
     const f = FEST.current(COUNTRY);
     if (!f) return;
     S.festa = f;
-    FEST.start(f, { country: COUNTRY, motion: pref !== 'calm' });
+    FEST.start(f, { country: COUNTRY, motion: pref !== 'calm', sound: lsGet('filmes.sons', 'on') !== 'off' });
+    // Passagem de ano com a app aberta: espetáculo à meia-noite
+    const c = FEST.countdown(f);
+    if (f.id === 'ano-novo' && c && c.ms > 0 && c.ms < 864e5) {
+      setTimeout(() => { FEST.celebrate(); setTimeout(() => FEST.celebrate(), 900); toast(L(`🥂 Feliz ${c.target.getFullYear()}!`, `🥂 Happy ${c.target.getFullYear()}!`)); render(); }, c.ms);
+    }
+  }
+  // Saudação da festa + contagem decrescente
+  function festaHelloEl() {
+    const f = S.festa;
+    const cd = h('span', { class: 'cd' });
+    const upd = () => {
+      const c = FEST.countdown(f, new Date());
+      if (!c || c.past) { cd.hidden = true; return; }
+      cd.hidden = false;
+      const yr = c.target.getFullYear();
+      if (f.id === 'ano-novo' && c.ms > 0 && c.ms < 864e5) {
+        const hh = Math.floor(c.ms / 36e5), mm = Math.floor((c.ms % 36e5) / 6e4);
+        cd.textContent = L(`⏳ ${hh}h ${String(mm).padStart(2, '0')}min para ${yr}`, `⏳ ${hh}h ${String(mm).padStart(2, '0')}min to ${yr}`);
+      } else if (c.today) cd.textContent = f.id === 'ano-novo' ? L(`🥂 Feliz ${yr}!`, `🥂 Happy ${yr}!`) : L('🎉 É hoje!', "🎉 It's today!");
+      else if (c.days === 1) cd.textContent = L('⏳ É amanhã!', "⏳ It's tomorrow!");
+      else cd.textContent = L(`⏳ Faltam ${c.days} dias`, `⏳ ${c.days} days to go`);
+    };
+    upd();
+    clearInterval(S.cdTimer);
+    S.cdTimer = setInterval(() => { if (!cd.isConnected) { clearInterval(S.cdTimer); return; } upd(); }, 20000);
+    return h('div', { class: 'festa-hello', translate: 'no' }, h('span', null, festaHello(f)),
+      festaLocal(f) ? h('span', { class: 'lp' }, festaLocal(f)) : null, cd);
   }
   function applyFestaHeader() {
     const top = $('.top');
@@ -2059,7 +2087,7 @@
   function previewFesta(f) {
     if (!FEST) return;
     S.festa = f;
-    FEST.start(f, { country: COUNTRY, motion: lsGet('filmes.festas', 'on') !== 'calm' });
+    FEST.start(f, { country: COUNTRY, motion: lsGet('filmes.festas', 'on') !== 'calm', sound: lsGet('filmes.sons', 'on') !== 'off' });
     applyFestaHeader();
     go('inicio');
     toast(`${festaHello(f)}`);
@@ -2098,6 +2126,8 @@
     if (!FEST) return h('p', { class: 'muted small' }, '—');
     const pref = lsGet('filmes.festas', 'on');
     const set = (v) => { lsSet('filmes.festas', v); location.reload(); };
+    const snd = lsGet('filmes.sons', 'on') !== 'off';
+    const setSnd = (on) => { lsSet('filmes.sons', on ? 'on' : 'off'); FEST.setSound(on); if (on && S.festa) FEST.celebrate(); render(); };
     const now = new Date();
     const fmt = (d) => d.toLocaleDateString(LOCALE, { day: 'numeric', month: 'short' });
     const rows = FEST.upcoming(COUNTRY, now).slice(0, 10).map(({ f, a, b }) => {
@@ -2114,6 +2144,10 @@
         h('button', { class: pref === 'on' ? 'on' : '', onclick: () => set('on') }, L('✨ Com efeitos', '✨ Animated')),
         h('button', { class: pref === 'calm' ? 'on' : '', onclick: () => set('calm') }, L('🎨 Só cores', '🎨 Colours only')),
         h('button', { class: pref === 'off' ? 'on' : '', onclick: () => set('off') }, L('🚫 Desligados', '🚫 Off'))),
+      pref === 'off' ? null : h('div', { class: 'seg' },
+        h('button', { class: snd ? 'on' : '', onclick: () => setSnd(true) }, L('🔊 Com som', '🔊 Sound on')),
+        h('button', { class: snd ? '' : 'on', onclick: () => setSnd(false) }, L('🔇 Sem som', '🔇 Muted'))),
+      pref === 'off' ? null : h('p', { class: 'muted tiny' }, L('Os sons só tocam quando tocas no fundo, nas decorações ou no botão da festa — nunca sozinhos.', 'Sounds only play when you tap the background, the decorations or the festive button — never on their own.')),
       h('div', { class: 'festa-list' }, rows.length ? rows : h('p', { class: 'muted small' }, '—')));
   }
 

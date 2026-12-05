@@ -49,7 +49,7 @@
   const ALL = Object.keys(COUNTRIES);
 
   const FESTAS = [
-    { id: 'natal', ui: 'snow', countries: ALL, range: (y) => [D(y, 12, 1), D(y, 12, 26)], chip: '🎄',
+    { id: 'natal', ui: 'snow', countries: ALL, range: (y) => [D(y, 12, 1), D(y, 12, 26)], main: (y) => D(y, 12, 25), chip: '🎄',
       name: { pt: 'Natal', en: 'Christmas' }, hello: { pt: 'Boas festas! 🎄', en: 'Happy holidays! 🎄' }, local: XMAS_LOCAL,
       fx: { kind: 'snow', lights: true, tint: ['#c8102e', '#0f7a3c'] }, movies: { keyword: 'christmas' } },
     { id: 'ano-novo', ui: 'gold', countries: ALL, range: (y) => [D(y, 12, 27), D(y + 1, 1, 1)], chip: '🎆',
@@ -117,7 +117,7 @@
       name: { pt: 'Dia de Ação de Graças', en: 'Thanksgiving' }, hello: { pt: 'Feliz Thanksgiving! 🦃', en: 'Happy Thanksgiving! 🦃' }, local: { US: 'Gobble gobble! 🥧' },
       fx: { kind: 'down', emojis: ['🍂', '🍁'], tint: ['#d2691e', '#8b4513'] }, movies: { keyword: 'thanksgiving' } },
     // ---- Alemanha
-    { id: 'de-oktoberfest', ui: 'bavaria', countries: ['DE'], range: oktoberfest, chip: '🥨',
+    { id: 'de-oktoberfest', ui: 'bavaria', countries: ['DE'], range: oktoberfest, main: (y) => oktoberfest(y)[0], chip: '🥨',
       name: { pt: 'Oktoberfest', en: 'Oktoberfest' }, hello: { pt: "O'zapft is! 🍻", en: "O'zapft is! 🍻" }, local: { DE: 'Prost! 🍻' },
       fx: { kind: 'down', emojis: ['🥨', '🍂'], bavaria: true, tint: ['#1e7fd6', '#ffffff'] }, movies: { country: 'DE' } },
     { id: 'de-einheit', ui: 'flag', countries: ['DE'], range: (y) => around(D(y, 10, 3)), chip: '🇩🇪',
@@ -134,6 +134,85 @@
       name: { pt: 'Festa da República', en: 'Republic Day (Italy)' }, hello: { pt: 'Feliz Festa da República! 🎉', en: 'Happy Republic Day! 🎉' }, local: { IT: 'Festa della Repubblica' },
       fx: { kind: 'confetti', flag: true, ribbon: true, frecce: true }, movies: { country: 'IT' } },
   ];
+
+  // contagem decrescente para o dia principal da festa
+  function countdown(f, now = new Date()) {
+    if (!f) return null;
+    const t = day0(now);
+    for (const y of [now.getFullYear() - 1, now.getFullYear(), now.getFullYear() + 1]) {
+      const [a, b] = f.range(y);
+      if (t < a || t > b) continue;
+      const m = f.main ? f.main(y) : b;
+      return { target: m, ms: m - now, days: Math.round((day0(m) - t) / 864e5), today: +day0(m) === +t, past: t > day0(m) };
+    }
+    return null;
+  }
+
+  // ---------------------------------------------------------------- sons
+  // Sons próprios (pasta sons/), feitos a partir de gravações CC0 transformadas — ver sons/CREDITOS.txt
+  const SOUNDS = {
+    natal: { tap: 'guizos', big: 'natal', bulb: 'tim' },
+    'ano-novo': { tap: 'fogo', big: 'fogo-grande' },
+    halloween: { tap: 'asas', big: 'assombrado' },
+    namorados: { tap: 'plim', big: 'amor', bulb: 'plim' },
+    'namorados-br': { tap: 'plim', big: 'amor', bulb: 'plim' },
+    carnaval: { tap: 'pop', big: 'carnaval' },
+    'es-tomatina': { tap: 'splat', big: 'splats' },
+    'fr-musique': { tap: 'nota', big: 'musica', bulb: 'nota', scale: true },
+    'gb-bonfire': { tap: 'brasas', big: 'fogo-grande' },
+    'us-thanksgiving': { tap: 'folhas', big: 'outono' },
+    'de-oktoberfest': { tap: 'brinde', big: 'brinde-grande', bulb: 'brinde' },
+  };
+  const SCALE = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21];          // pentatónica: qualquer ordem soa bem
+  const SND = { ctx: null, master: null, bufs: new Map(), loading: new Map(), on: true, voices: 0, lastTap: 0, note: 0 };
+  const sounds = () => (active && (SOUNDS[active.id] || (active.fx.kind === 'fireworks' ? { tap: 'fogo', big: 'fogo-grande' } : { tap: 'pop', big: 'nacional' }))) || {};
+  function audio() {
+    if (!SND.on) return null;
+    if (!SND.ctx) {
+      const C = window.AudioContext || window.webkitAudioContext;
+      if (!C) return null;
+      SND.ctx = new C(); SND.master = SND.ctx.createGain(); SND.master.gain.value = 0.5; SND.master.connect(SND.ctx.destination);
+    }
+    if (SND.ctx.state === 'suspended') SND.ctx.resume().catch(() => {});
+    return SND.ctx;
+  }
+  function loadSound(name) {
+    if (SND.bufs.has(name)) return Promise.resolve(SND.bufs.get(name));
+    if (SND.loading.has(name)) return SND.loading.get(name);
+    const c = audio(); if (!c) return Promise.resolve(null);
+    const p = fetch(`sons/${name}.mp3`).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error('som'))))
+      .then((b) => new Promise((res, rej) => c.decodeAudioData(b, res, rej)))
+      .then((buf) => { SND.bufs.set(name, buf); return buf; })
+      .catch(() => null)
+      .finally(() => SND.loading.delete(name));
+    SND.loading.set(name, p);
+    return p;
+  }
+  function preloadSounds() { const s = sounds(); [s.tap, s.big, s.bulb].filter(Boolean).forEach(loadSound); }
+  async function play(name, { x = null, rate = 1, gain = 1 } = {}) {
+    if (!name || !SND.on || SND.voices > 7) return;
+    const c = audio(); if (!c) return;
+    const buf = SND.bufs.get(name) || await loadSound(name);
+    if (!buf) return;
+    const src = c.createBufferSource();
+    src.buffer = buf; src.playbackRate.value = rate * (1 + (Math.random() - 0.5) * 0.07);   // nunca soa igual duas vezes
+    const g = c.createGain(); g.gain.value = gain; src.connect(g);
+    let out = g;
+    if (x !== null && c.createStereoPanner) {                // o som vem do lado onde tocaste
+      const pn = c.createStereoPanner(); pn.pan.value = Math.max(-0.7, Math.min(0.7, (x / (W || window.innerWidth)) * 2 - 1)); g.connect(pn); out = pn;
+    }
+    out.connect(SND.master);
+    SND.voices++; src.onended = () => { SND.voices--; };
+    src.start();
+  }
+  function tapSound(x) {
+    const now = performance.now(), s = sounds();
+    if (now - SND.lastTap < 90) return;
+    SND.lastTap = now;
+    if (s.scale) { play(s.tap, { x, rate: 2 ** (SCALE[SND.note++ % SCALE.length] / 12) }); return; }
+    play(s.tap, { x, gain: 0.8 });
+  }
+  function setSound(on) { SND.on = !!on; if (!on && SND.ctx) SND.ctx.suspend().catch(() => {}); }
 
   function occurrences(f, y) {   // ocorrências que tocam o ano y (o Ano Novo atravessa o ano)
     return [y - 1, y].map((yy) => f.range(yy)).filter(([a, b]) => b >= D(y, 1, 1) && a <= D(y, 12, 31));
@@ -163,7 +242,7 @@
   // ---------------------------------------------------------------- efeitos
   const reduce = () => window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
   let cv = null, ctx = null, W = 0, H = 0, DPR = 1, raf = 0, last = 0, parts = [], cfg = null, active = null, country = 'PT';
-  let ptr = { x: -999, y: -999, t: 0 }, nextAmbientFx = 0, decorEls = [], listeners = [];
+  let ptr = { x: -999, y: -999, t: 0 }, nextAmbientFx = 0, nextVisit = 0, lastTrail = 0, decorEls = [], listeners = [];
   const sprites = new Map();
   const rnd = (a, b) => a + Math.random() * (b - a);
   const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
@@ -269,6 +348,21 @@
     const x = rnd(W * 0.1, W * 0.9);
     parts.push({ t: 'rocket', x, y: H + 10, vx: rnd(-15, 15), vy: -rnd(H * 0.55, H * 0.8), ty: rnd(H * 0.12, H * 0.4), c: pick(palette()) });
   }
+  function sleigh() {   // o trenó do Pai Natal atravessa o céu de vez em quando (toca-lhe!)
+    parts.push({ t: 'sleigh', x: W + 90, y: rnd(H * 0.1, H * 0.22), vx: -rnd(W / 11, W / 8), ph: 0 });
+  }
+  function giftDrop(x, y) {
+    for (let i = 0; i < 7; i++) parts.push({ t: 'spr', x, y, vx: rnd(-90, 90), vy: rnd(-160, -40), g: 260, life: 2.2, max: 2.2, s: rnd(14, 20), img: pick(['🎁', '🎁', '⭐', '🍬']), a: 1, rot: 0, vr: rnd(-3, 3) });
+  }
+  function trail(x, y) {   // rasto subtil atrás do rato
+    const k = cfg.kind;
+    const base = { x: x + rnd(-4, 4), y: y + rnd(-4, 4), vx: rnd(-14, 14), vy: rnd(-10, 20), life: 0.8, max: 0.8, rot: rnd(0, 6), vr: rnd(-3, 3), g: 30 };
+    if (k === 'snow') parts.push({ ...base, t: 'flake', r: rnd(0.8, 1.6), a: 0.8 });
+    else if (k === 'confetti') parts.push({ ...base, t: 'conf', w: 2.5, hh: 4.5, c: pick(palette()), a: 0.9 });
+    else if (k === 'fireworks') parts.push({ ...base, t: 'spark', px: x, py: y, c: pick(palette()), g: 40 });
+    else if (cfg.notes) parts.push({ ...base, t: 'spr', s: 10, note: pick(['♪', '♫']), nc: pick(['#b9a6ff', '#7ff0dc', '#ffd36b']), a: 0.8, g: -20 });
+    else if (cfg.sprite !== 'cravo' && cfg.emojis) parts.push({ ...base, t: 'spr', s: 10, img: pick(cfg.emojis), a: 0.75 });
+  }
   function frecce() {   // Frecce Tricolori: três rastos verde/branco/vermelho a atravessar o topo
     const y = rnd(H * 0.12, H * 0.22), dir = Math.random() < 0.5 ? 1 : -1;
     parts.push({ t: 'frecce', x: dir > 0 ? -60 : W + 60, y, dir, life: 6, max: 6, trail: [] });
@@ -287,6 +381,7 @@
     if (amb < tgt && Math.random() < 0.3) spawnAmbient(false);
     if (cfg.kind === 'fireworks' && now > nextAmbientFx) { rocket(); nextAmbientFx = now + rnd(4500, 9000); }
     if (cfg.frecce && now > nextAmbientFx) { frecce(); nextAmbientFx = now + rnd(14000, 22000); }
+    if (active.id === 'natal' && now > nextVisit) { sleigh(); nextVisit = now + rnd(45000, 80000); }
     const pNear = now - ptr.t < 1200;
     const keep = [];
     for (const p of parts) {
@@ -327,6 +422,16 @@
       for (const [dx, dy, rr] of p.drops) { ctx.beginPath(); ctx.arc(p.x + dx * r * 1.8, p.y + dy * r * 1.8, rr, 0, 6.28); ctx.fill(); }
       return false;
     }
+    if (p.t === 'sleigh') {
+      p.x += p.vx * dt; p.ph += dt; const yy = p.y + Math.sin(p.ph * 2.2) * 6;
+      ctx.globalAlpha = 0.9;
+      const s = 22, put = (e, dx, dy, sz) => { const im = emojiSprite(e, sz); ctx.drawImage(im, p.x + dx - sz * 0.65, yy + dy - sz * 0.65, sz * 1.3, sz * 1.3); };
+      put('🦌', -64, Math.sin(p.ph * 6) * 2, s * 0.95); put('🦌', -34, Math.sin(p.ph * 6 + 1) * 2, s * 0.95);
+      put('🛷', 0, 4, s); put('🎅', 2, -10, s * 0.8);
+      ctx.strokeStyle = 'rgba(200,170,120,.5)'; ctx.lineWidth = 0.8; ctx.beginPath(); ctx.moveTo(p.x - 10, yy + 2); ctx.lineTo(p.x - 34, yy); ctx.stroke();
+      if (Math.random() < 0.5) parts.push({ t: 'spark', x: p.x + 16, y: yy + 6, px: p.x + 16, py: yy + 6, vx: rnd(10, 40), vy: rnd(-10, 10), life: 0.9, max: 0.9, c: pick(['#ffd36b', '#ffffff']), g: 20 });
+      return p.x < -120;
+    }
     if (p.t === 'frecce') {
       p.x += p.dir * W / 4.2 * dt; p.trail.push([p.x, p.y + Math.sin(now / 600) * 6]);
       if (p.trail.length > 90) p.trail.shift();
@@ -366,47 +471,74 @@
     return false;
   }
 
-  // ---------------------------------------------------------------- decorações (luzes de Natal, fita da bandeira)
+  // ---------------------------------------------------------------- decorações (luzes, bandeirinhas, corações, aranha)
+  function garlandColors() {
+    const ui = active.ui || '';
+    if (ui.includes('flag')) return COUNTRIES[country].colors;
+    if (ui.includes('confetti')) return ['#ff3d7f', '#ffd400', '#00d1b2', '#7c5cff', '#ff8a00'];
+    if (ui.includes('bavaria')) return ['#1e7fd6', '#ffffff'];
+    if (ui.includes('music')) return ['#7c5cff', '#00d1b2', '#ffd36b', '#ff6fa3'];
+    if (ui.includes('autumn')) return ['#d2691e', '#e6a23c', '#8b4513', '#b8860b'];
+    if (ui.includes('gold')) return ['#d4af37', '#f5e6a8', '#c0c0c0', '#b8860b'];
+    if (ui.includes('ember')) return ['#ff6a00', '#ff3b2e', '#ffb347'];
+    if (ui.includes('tomato')) return ['#e0362b', '#2f8f3a', '#ff6a5a'];
+    if (ui.includes('love')) return ['#ff4d8d', '#ff9ac1', '#ff6fa3', '#e0245e'];
+    if (ui.includes('spooky')) return ['#ff7518', '#8a2be2', '#2b2b2b'];
+    return ['#ffffff'];
+  }
   function decorate(header) {
     undecorate();
     if (!header || !active) return;
-    const fx = active.fx;
-    if (fx.lights) {
-      const n = Math.max(8, Math.min(26, Math.round(window.innerWidth / 52)));
-      const cols = ['#ff4d4d', '#ffd36b', '#4dd1ff', '#5ee36a', '#ff7ae0'];
-      let popped = 0;
-      const wire = document.createElement('div');
-      wire.className = 'festa-lights'; wire.setAttribute('aria-hidden', 'true');
-      for (let i = 0; i < n; i++) {
-        const b = document.createElement('i');
-        b.style.setProperty('--c', cols[i % cols.length]);
-        b.style.animationDelay = `${(i % 5) * 0.37}s`;
-        b.addEventListener('pointerdown', (e) => {
-          e.stopPropagation();
-          const ci = (cols.indexOf(b.style.getPropertyValue('--c')) + 1) % cols.length;
-          b.style.setProperty('--c', cols[ci]); b.classList.remove('pop'); void b.offsetWidth; b.classList.add('pop');
-          const r = b.getBoundingClientRect();
-          if (cv) addBurst(r.left + r.width / 2, r.bottom + 4, false);
-          if (++popped % 6 === 0 && cv) { for (let k = 0; k < 4; k++) setTimeout(() => addBurst(rnd(W * 0.2, W * 0.8), rnd(H * 0.2, H * 0.4), true), k * 220); }
-        });
-        wire.append(b);
-      }
-      header.append(wire); decorEls.push(wire);
+    const fx = active.fx, ui = active.ui || '';
+    const type = fx.lights ? 'lights' : ui.includes('love') ? 'hearts' : ui.includes('spooky') ? 'bats' : 'flags';
+    const cols = fx.lights ? ['#ff4d4d', '#ffd36b', '#4dd1ff', '#5ee36a', '#ff7ae0'] : garlandColors();
+    const n = Math.max(8, Math.min(type === 'lights' ? 26 : 22, Math.round(window.innerWidth / (type === 'lights' ? 52 : 58))));
+    const s = sounds();
+    let taps = 0;
+    const wire = document.createElement('div');
+    wire.className = `festa-garland g-${type}`; wire.setAttribute('aria-hidden', 'true');
+    for (let i = 0; i < n; i++) {
+      const b = document.createElement('i');
+      b.style.setProperty('--c', cols[i % cols.length]);
+      b.style.animationDelay = `${-(i % 7) * 0.41}s`;
+      if (type === 'hearts') b.textContent = '♥';
+      if (type === 'bats') b.textContent = i % 3 === 1 ? '🎃' : '🦇';
+      b.addEventListener('pointerdown', (e) => {
+        e.stopPropagation();
+        if (type === 'lights' || type === 'flags') { const ci = (cols.indexOf(b.style.getPropertyValue('--c')) + 1) % cols.length; b.style.setProperty('--c', cols[ci]); }
+        b.classList.remove('pop'); void b.offsetWidth; b.classList.add('pop');
+        const r = b.getBoundingClientRect();
+        play(s.bulb || s.tap, { x: r.left, rate: s.bulb === 'tim' || s.scale ? 2 ** (SCALE[i % SCALE.length] / 12) : 1, gain: 0.8 });
+        if (cv) addBurst(r.left + r.width / 2, r.bottom + 4, false);
+        if (++taps % 6 === 0) celebrate(rnd(W * 0.3, W * 0.7), rnd(H * 0.2, H * 0.35));
+      });
+      wire.append(b);
     }
-    if (fx.ribbon || fx.bavaria) {
+    header.append(wire); decorEls.push(wire);
+    if (fx.ribbon) {
       const rib = document.createElement('div');
-      rib.className = `festa-ribbon ${fx.bavaria ? 'bavaria' : ''}`; rib.setAttribute('aria-hidden', 'true');
-      if (!fx.bavaria) {
-        const cols = COUNTRIES[country].colors;
-        rib.style.background = `linear-gradient(90deg, ${cols.map((c, i) => `${c} ${(i * 100) / cols.length}%, ${c} ${((i + 1) * 100) / cols.length}%`).join(', ')})`;
-      }
+      rib.className = 'festa-ribbon'; rib.setAttribute('aria-hidden', 'true');
+      const c = COUNTRIES[country].colors;
+      rib.style.background = `linear-gradient(90deg, ${c.map((x, i) => `${x} ${(i * 100) / c.length}%, ${x} ${((i + 1) * 100) / c.length}%`).join(', ')})`;
       header.append(rib); decorEls.push(rib);
+    }
+    if (type === 'bats') {   // uma aranha pendurada; toca-lhe e ela foge para cima
+      const sp = document.createElement('div');
+      sp.className = 'festa-spider'; sp.setAttribute('aria-hidden', 'true');
+      sp.innerHTML = '<span>🕷️</span>';
+      sp.addEventListener('pointerdown', (e) => {
+        e.stopPropagation();
+        if (sp.classList.contains('up')) return;
+        sp.classList.add('up'); play('asas', { x: sp.getBoundingClientRect().left, rate: 1.25 });
+        setTimeout(() => sp.classList.remove('up'), 2600);
+      });
+      header.append(sp); decorEls.push(sp);
     }
   }
   function undecorate() { decorEls.forEach((e) => e.remove()); decorEls = []; }
 
   // ---------------------------------------------------------------- ligar / desligar
-  const INTERACTIVE = 'a, button, input, select, textarea, label, .card, .modal-wrap, .tour, [role="tab"], .chip, .rail-track, nav, .toast, .festa-lights';
+  const INTERACTIVE = 'a, button, input, select, textarea, label, .card, .modal-wrap, .tour, [role="tab"], .chip, .rail-track, nav, .toast, .festa-garland, .festa-spider';
   function on(t, ev, fn, opt) { t.addEventListener(ev, fn, opt); listeners.push([t, ev, fn, opt]); }
   function start(festa, opts = {}) {
     stop();
@@ -421,7 +553,11 @@
     root.style.setProperty('--flagline', `linear-gradient(90deg, ${fc.colors.map((c, i) => `${c} ${(i * 100) / fc.colors.length}%, ${c} ${((i + 1) * 100) / fc.colors.length}%`).join(', ')})`);
     if (cfg.tint) { root.style.setProperty('--festa1', cfg.tint[0]); root.style.setProperty('--festa2', cfg.tint[1]); }
     else { const c = COUNTRIES[country].colors; root.style.setProperty('--festa1', c[0]); root.style.setProperty('--festa2', c[c.length - 1]); }
-    if (reduce() || opts.motion === false) return;           // só cores e decoração, sem animação
+    SND.on = opts.sound !== false;
+    if (reduce() || opts.motion === false) {                 // só cores e decoração, sem animação
+      on(window, 'pointerdown', () => { if (!SND.ctx && SND.on) { audio(); preloadSounds(); } }, { passive: true });
+      return;
+    }
     cv = document.createElement('canvas');
     cv.className = 'festa-canvas'; cv.setAttribute('aria-hidden', 'true');
     document.body.append(cv);
@@ -429,12 +565,21 @@
     resize();
     for (let i = 0; i < targetCount(); i++) spawnAmbient(true);
     nextAmbientFx = performance.now() + (cfg.kind === 'fireworks' ? 1500 : 6000);
+    nextVisit = performance.now() + rnd(9000, 16000);
     on(window, 'resize', resize);
-    on(window, 'pointermove', (e) => { ptr = { x: e.clientX, y: e.clientY, t: performance.now() }; }, { passive: true });
+    on(window, 'pointermove', (e) => {
+      const now = performance.now();
+      ptr = { x: e.clientX, y: e.clientY, t: now };
+      if (e.pointerType === 'mouse' && now - lastTrail > 45 && !document.hidden) { lastTrail = now; trail(e.clientX, e.clientY); }
+    }, { passive: true });
     on(window, 'pointerdown', (e) => {
       ptr = { x: e.clientX, y: e.clientY, t: performance.now() };
+      if (!SND.ctx && SND.on) { audio(); preloadSounds(); }            // o som só arranca depois de um toque (regra dos browsers)
+      const sl = parts.find((p) => p.t === 'sleigh' && !p.hit && Math.abs(p.x - 20 - e.clientX) < 80 && Math.abs(p.y - e.clientY) < 40);
+      if (sl) { sl.hit = true; giftDrop(sl.x, sl.y); play('natal', { x: e.clientX }); return; }
       if (e.target.closest && e.target.closest(INTERACTIVE)) return;     // não atrapalha botões nem cartões
       addBurst(e.clientX, e.clientY, false);
+      tapSound(e.clientX);
     }, { passive: true });
     last = performance.now();
     raf = requestAnimationFrame(step);
@@ -451,6 +596,7 @@
   }
   // grande explosão (botão da festa no topo)
   function celebrate(x, y) {
+    play(sounds().big, { x: x ?? null });
     if (!cv) return;
     addBurst(x ?? W / 2, y ?? H / 3, true);
     setTimeout(() => cv && addBurst(rnd(W * 0.2, W * 0.8), rnd(H * 0.15, H * 0.4), true), 260);
@@ -458,7 +604,7 @@
   }
 
   window.FILMES_FESTAS = Object.freeze({
-    COUNTRIES, FESTAS, current, upcoming, start, stop, decorate, celebrate,
-    active: () => active, running: () => !!cv, _count: () => parts.length,
+    COUNTRIES, FESTAS, current, upcoming, countdown, start, stop, decorate, celebrate, setSound, play,
+    active: () => active, running: () => !!cv, _count: () => parts.length, _parts: () => parts, _sound: () => ({ on: SND.on, loaded: [...SND.bufs.keys()], ctx: SND.ctx ? SND.ctx.state : null }),
   });
 })();
