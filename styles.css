@@ -255,6 +255,7 @@ main { padding: 8px 18px 50px; max-width: 1340px; margin: 0 auto; }
 .stars-mini { font-size: .72rem; color: var(--gold); display: flex; flex-direction: column; }
 .card-actions { margin-top: auto; display: flex; gap: 6px; flex-wrap: wrap; padding-top: 6px; }
 .card-actions .btn { flex: 1 1 auto; }
+
 .in-list { font-size: .8rem; color: var(--ok); font-weight: 700; display: inline-block; }
 .in-list.pop { animation: inpop .55s cubic-bezier(.3, 1.6, .5, 1); }
 @keyframes inpop { 0% { transform: scale(.4); opacity: 0; } 60% { transform: scale(1.18); opacity: 1; } 100% { transform: scale(1); } }
@@ -387,6 +388,12 @@ main { padding: 8px 18px 50px; max-width: 1340px; margin: 0 auto; }
 /* ---------- pesquisa por género / trailer / emparelhamento ---------- */
 .genre-chips { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 12px; scrollbar-width: none; }
 .genre-chips::-webkit-scrollbar { display: none; }
+/* computador: as etiquetas passam para a linha seguinte (com rato não dá para deslizar para o lado) */
+@media (min-width: 721px) { .genre-chips { flex-wrap: wrap; overflow: visible; } }
+/* telemóvel / janela estreita: continuam a deslizar, com um esbatido no lado onde há mais */
+.genre-chips.more-r { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 44px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 44px), transparent); }
+.genre-chips.more-l { -webkit-mask-image: linear-gradient(90deg, transparent, #000 44px); mask-image: linear-gradient(90deg, transparent, #000 44px); }
+.genre-chips.more-l.more-r { -webkit-mask-image: linear-gradient(90deg, transparent, #000 44px, #000 calc(100% - 44px), transparent); mask-image: linear-gradient(90deg, transparent, #000 44px, #000 calc(100% - 44px), transparent); }
 .gchip { flex: none; background: rgba(255, 255, 255, .05); border: 1px solid var(--line2); color: var(--text); border-radius: 999px; padding: 7px 13px; font: inherit; font-size: .84rem; cursor: pointer; transition: all .15s var(--ease); }
 .gchip:hover { background: rgba(255, 255, 255, .1); }
 .gchip.on { background: color-mix(in srgb, var(--accent) 30%, transparent); border-color: var(--accent); font-weight: 700; }
@@ -823,3 +830,54 @@ html[data-festa] .festa-chip::after { content: ''; position: absolute; inset: -3
 .snowcap.still .sp, .snowcap.still .snowman .sm-body { animation: none; }
 .snowcap.still .sp { opacity: .6; }
 @media (prefers-reduced-motion: reduce) { .snowcap .sp, .snowcap .cstar, .snowcap .drip, .snowman .sm-body { animation: none; } .snowcap .sp { opacity: .6; } }
+
+/* ---------- aviso de versão nova ---------- */
+.update-bar { position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 60; display: flex; align-items: center; gap: 10px;
+  padding: 8px 8px 8px 16px; border-radius: 999px; background: rgba(28, 28, 38, .92); border: 1px solid var(--line2); box-shadow: 0 12px 34px rgba(0, 0, 0, .5);
+  -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); font-weight: 650; font-size: .9rem; white-space: nowrap; animation: fadeUp .35s var(--ease); }
+@media (max-width: 720px) { .update-bar { bottom: calc(92px + env(safe-area-inset-bottom)); } }
+
+/* ---------- ações no ecrã do filme ---------- */
+.d-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0 6px; }
+.d-actions .btn { justify-content: center; }
+.d-actions .d-del { margin-left: auto; font-size: .86rem; padding: 6px 4px; }
+.link.danger { color: var(--err); }
+@media (max-width: 720px) {
+  .d-actions { display: grid; grid-template-columns: 1fr 1fr; }
+  .d-actions .btn { width: 100%; min-height: 44px; }
+  .d-actions .d-main, .d-actions .d-wide { grid-column: 1 / -1; }
+  .d-actions .d-del { grid-column: 1 / -1; justify-self: center; margin: 2px 0 0; }
+}
+/* gravação automática da avaliação */
+.save-state { min-height: 1.2em; transition: color .2s; }
+.save-state.ok { color: var(--ok); }
+.save-state.err { color: var(--err); }
+
+/* título do ecrã do filme: só aparece no topo quando o título grande sai do ecrã */
+.modal.quiet-head .modal-head h2 { opacity: 0; transform: translateY(6px); transition: opacity .2s, transform .2s var(--ease); }
+.modal.quiet-head.show-title .modal-head h2 { opacity: 1; transform: none; }
+.modal.quiet-head .modal-head { border-bottom-color: transparent; background: transparent; -webkit-backdrop-filter: none; backdrop-filter: none; transition: background .2s, border-color .2s; }
+.modal.quiet-head.scrolled .modal-head { border-bottom-color: var(--line); background: rgba(15, 15, 24, .85); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
+
+/* telemóvel: Tudo / Filmes / Séries / Pessoas / Sagas numa só linha (desliza para o lado) */
+@media (max-width: 720px) {
+  .type-tags { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
+  .type-tags::-webkit-scrollbar { display: none; }
+  .type-tags.more-r { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent); }
+  .type-tags.more-l { -webkit-mask-image: linear-gradient(90deg, transparent, #000 40px); mask-image: linear-gradient(90deg, transparent, #000 40px); }
+  .type-tags.more-l.more-r { -webkit-mask-image: linear-gradient(90deg, transparent, #000 40px, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(90deg, transparent, #000 40px, #000 calc(100% - 40px), transparent); }
+}
+
+/* Lista: «Quero ver / Vistos» e «Tudo / Filmes / Séries» na mesma linha no computador */
+.list-bar { display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
+.list-bar .seg, .list-bar .type-tags { margin: 0; }
+@media (min-width: 721px) { .list-bar { flex-direction: row; align-items: center; justify-content: space-between; gap: 14px; } }
+
+/* dica do atalho «/» na pesquisa (só no computador) */
+.search-box { position: relative; }
+.search-box kbd { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); pointer-events: none; display: none;
+  font: 700 .78rem/1 inherit; color: var(--muted); padding: 5px 8px; border-radius: 7px; border: 1px solid var(--line2); background: rgba(255, 255, 255, .05); }
+@media (hover: hover) and (min-width: 721px) {
+  .search-box kbd { display: block; }
+  .search-box input:focus + kbd, .search-box input:not(:placeholder-shown) + kbd { display: none; }
+}
