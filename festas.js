@@ -402,8 +402,8 @@
     if (document.hidden) return;
     const dt = Math.min(0.05, (now - last) / 1000 || 0.016);
     const lt = lite();
-    if (now - last < 30) return;                         // ~30 fps chega e poupa bateria
-    if (lt && now - scrollT < 180) return;              // leve: enquanto a página desliza, o deslizar tem prioridade
+    // ~30 fps chega; no telemóvel, ENQUANTO deslizas, a neve continua a mexer mas a ~20 fps (o deslizar fica com a prioridade)
+    if (now - last < (lt && now - scrollT < 200 ? 48 : 30)) return;
     if (lt && cv.width > Math.round(W * 1.25) + 1) resize();
     last = now;
     ctx.clearRect(0, 0, W, H);

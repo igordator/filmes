@@ -14,7 +14,7 @@
     auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'filmes-auth' },
   });
 
-  const VERSION = '2.6.1';
+  const VERSION = '2.6.3';
   // Idioma escolhido neste dispositivo (app + títulos/descrições dos filmes)
   const LANG = (() => { try { const l = JSON.parse(localStorage.getItem('filmes.lang')); return l === 'en-US' ? 'en-US' : 'pt-PT'; } catch { return 'pt-PT'; } })();
   const LOCALE = LANG === 'en-US' ? 'en-GB' : 'pt-PT';
@@ -105,8 +105,16 @@
     setTimeout(() => t.classList.add('out'), ms);
     setTimeout(() => t.remove(), ms + 400);
   }
+  // enquanto houver janelas abertas, a página por trás fica quieta (sem deslizar por baixo do dedo)
+  let modalObs = null;
+  function syncModalOpen() {
+    const box = $('#modals');
+    if (!box) return;
+    if (!modalObs) { modalObs = new MutationObserver(syncModalOpen); modalObs.observe(box, { childList: true }); }
+    document.documentElement.classList.toggle('modal-open', box.children.length > 0);
+  }
   function modal(title, body, { wide = false, onClose, quietTitle = false } = {}) {
-    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    const onKey = (e) => { if (e.key === 'Escape' && wrap === $('#modals').lastElementChild) close(); };   // Esc fecha só a de cima
     const close = () => { wrap.remove(); document.removeEventListener('keydown', onKey); if (onClose) onClose(); };
     const wrap = h('div', { class: 'modal-wrap', onclick: (e) => { if (e.target === wrap) close(); } },
       h('div', { class: `modal ${wide ? 'wide' : ''}`, role: 'dialog', 'aria-modal': 'true' },
@@ -114,6 +122,7 @@
         h('div', { class: 'modal-body' }, body)));
     document.addEventListener('keydown', onKey);
     $('#modals').append(wrap);
+    syncModalOpen();
     if (quietTitle) {                                              // o título só aparece no topo depois de passar o título grande (sem repetir)
       const box = wrap.firstChild;
       box.classList.add('quiet-head');
@@ -1107,8 +1116,11 @@
     }
     return S.views[tab];
   }
+  // (cabeçalho e abas só se redesenham quando mudam mesmo — antes era a cada atualização, o que também refazia a neve da barra)
+  const sameAs = (el, sig) => { if (el.dataset.sig === sig) return true; el.dataset.sig = sig; return false; };
   function renderHeader() {
-    fill($('#profiles'), 
+    const prof = $('#profiles');
+    if (!sameAs(prof, JSON.stringify([S.profileId, D().profiles.map((p) => [p.id, p.name, p.emoji, p.color, isShared(p.id)])]))) fill(prof, 
       ...D().profiles.map((p) => h('button', {
         class: `chip ${p.id === S.profileId ? 'on' : ''}`, style: { '--c': p.color },
         title: isShared(p.id) ? 'Lista partilhada' : 'Lista privada',
@@ -1124,6 +1136,7 @@
     const badges = { votacoes: pendingVotesCount(), explorar: unseenNewsCount() };
     // "Votações" só aparece quando há alguma coisa para votar
     const tabs = TABS.filter(([id]) => id !== 'votacoes' || badges.votacoes || S.tab === 'votacoes');
+    if (sameAs(nav, JSON.stringify([S.tab, LANG, badges, tabs.map((t) => t[0])]))) return;
     fill(nav, ...tabs.map(([id, ic, label]) => h('button', {
       class: `tab ${S.tab === id ? 'on' : ''}`, 'data-tab': id, 'aria-current': S.tab === id ? 'page' : null,
       onclick: () => go(id),
@@ -1173,7 +1186,7 @@
     el.classList.add('enter');
     el.addEventListener('animationend', () => el.classList.remove('enter'), { once: true });
     cardCache.set(key, { sig, el });
-    if (cardCache.size > 2000) cardCache.delete(cardCache.keys().next().value);
+    if (cardCache.size > 700) cardCache.delete(cardCache.keys().next().value);   // ~700 chega (cada um guarda o seu desenho; no iPhone a memória conta)
     return el;
   }
   function progressBar(m) {
@@ -2700,7 +2713,8 @@
     clearInterval(S.cdTimer);
     S.cdTimer = setInterval(() => { if (!cd.isConnected) { clearInterval(S.cdTimer); return; } upd(); }, 20000);
     return h('div', { class: 'festa-hello', translate: 'no' }, h('span', null, festaHello(f)),
-      festaLocal(f) ? h('span', { class: 'lp' }, festaLocal(f)) : null, cd);
+      // a frase «à moda do país» (na língua de lá): com a bandeirinha para se perceber que é de propósito
+      festaLocal(f) ? h('span', { class: 'lp', title: L(`Como se diz ${countryIn()}`, `How they say it ${countryIn()}`) }, miniFlag(CTRY), festaLocal(f)) : null, cd);
   }
   function applyFestaHeader() {
     const top = $('.top');
@@ -2828,9 +2842,10 @@
     const trAttrs = (el) => { if (noTr(el)) return; for (const a of ATTRS) { const v = el.getAttribute(a); if (v) { const t = tr(v); if (t !== v) el.setAttribute(a, t); } } };
     const walk = (root) => {
       if (root.nodeType === 3) return trText(root);
-      if (root.nodeType !== 1 || noTr(root)) return;
+      if (root.nodeType !== 1 || root instanceof SVGElement || root.tagName === 'CANVAS' || noTr(root)) return;   // desenhos não têm texto para traduzir
       trAttrs(root);
-      const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+      const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT,
+        { acceptNode: (n) => (n instanceof SVGElement ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT) });
       for (let n = w.nextNode(); n; n = w.nextNode()) { if (n.nodeType === 3) trText(n); else trAttrs(n); }
     };
     new MutationObserver((muts) => {
