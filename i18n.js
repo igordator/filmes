@@ -22,6 +22,12 @@ window.FILMES_I18N = {
     },
     exact: {
       // geral
+      'Há uma versão nova da app': 'There\'s a new version of the app', '✨ Há uma versão nova da app': '✨ There\'s a new version of the app', 'Atualizar': 'Update', 'Já vi': 'Watched it', '📺 Episódios': '📺 Episodes', 'A carregar episódios…': 'Loading episodes…',
+      '📴 Liga-te à internet para veres a lista de episódios.': '📴 Go online to see the episode list.', '⚡ Desempenho': '⚡ Performance', '🎭 Elenco': '🎭 Cast', 'Ver todos': 'See all', 'Realização': 'Directed by', 'Criação': 'Created by',
+      'Elenco completo — toca numa pessoa para veres onde mais entrou.': 'Full cast — tap someone to see what else they\'ve been in.', 'Atalho: tecla /': 'Shortcut: / key',
+      '🗑️ Remover da lista': '🗑️ Remove from list', 'Nota pessoal (opcional) — guarda-se sozinha': 'Personal note (optional) — saves automatically',
+      'A guardar…': 'Saving…', '✓ Guardado': '✓ Saved', '⚠️ Não foi possível guardar': '⚠️ Couldn\'t save',
+      '⏳ Guardado no dispositivo — sincroniza quando houver internet': '⏳ Saved on this device — it syncs when you\'re online',
       'Cancelar': 'Cancel', 'Confirmar': 'Confirm', 'Guardar': 'Save', 'Sair': 'Sign out', 'Entrar': 'Sign in', 'Fechar': 'Close',
       'Remover': 'Remove', 'Voltar': 'Back', 'Password': 'Password', 'Alguém': 'Someone', 'Eu': 'Me', 'Sem nome': 'No name',
       'Sem ligação': 'No connection', 'Erro no servidor': 'Server error', 'Sem título': 'Untitled', 'A carregar…': 'Loading…',
@@ -292,7 +298,7 @@ window.FILMES_I18N = {
       // fila offline / ações
       ['➕ Adicionar «${t}» a Vistos', '➕ Add "{1}" to Watched'], ['➕ Adicionar «${t}» a Quero ver', '➕ Add "{1}" to Want to watch'],
       ['✅ Marcar «${t}» como visto', '✅ Mark "{1}" as watched'], ['↩️ Pôr «${t}» de volta em Quero ver', '↩️ Put "{1}" back in Want to watch'],
-      ['🗑️ Remover «${t}»', '🗑️ Remove "{1}"'],
+      ['🗑️ Remover «${t}»', '🗑️ Remove "{1}"'], ['📺 «${t}»: episódios vistos', '📺 "{1}": watched episodes'],
       ['Não foi possível enviar alterações offline: ${m}', 'Could not send offline changes: {1}'],
       ['🗳️ ${n} para votação', '🗳️ {1} to a vote'], ['✅ ${n}', '✅ {1}'], ['❌ ${n}', '❌ {1}'], ['🛡️ ${n}', '🛡️ {1}'], ['⛔ ${n} (dispositivos/ligações que recusaste nas últimas 24 h).', '⛔ {1} (devices/connections you refused in the last 24 h).'],
       ['Novidades: ${m}', 'New releases: {1}'], ['Detalhes: ${m}', 'Details: {1}'],

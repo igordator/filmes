@@ -2,7 +2,7 @@
 // NÃO guarda respostas da base de dados nem da TMDB (só os ficheiros da app e os posters).
 // A app abre logo a partir da cópia guardada; a versão nova descarrega-se em segundo plano
 // (toda de uma vez, para nunca misturar ficheiros de versões diferentes) e entra na abertura seguinte.
-const VERSION = 'filmes-v2.4.0';
+const VERSION = 'filmes-v2.6.1';
 const SHELL = ['./', './index.html', './styles.css', './app.js', './config.js', './i18n.js', './festas.js', './vendor/supabase.js',
   './manifest.webmanifest', './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png', './fonts/inter.woff2', './icons/icon-maskable-512.png'];
 const IMG_CACHE = 'filmes-img-v1';

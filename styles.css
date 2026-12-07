@@ -29,6 +29,7 @@
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; background: var(--bg); color: var(--text); }
+html { touch-action: manipulation; }   /* toques sem atraso (sem esperar pelo «duplo toque para zoom») */
 /* sem o "azul" de seleção ao tocar/clicar duas vezes em cartões, botões e títulos (parece uma app, não uma página) */
 body { -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
 /* …mas continua a dar para escrever/copiar onde faz sentido */
@@ -210,12 +211,12 @@ main { padding: 8px 18px 50px; max-width: 1340px; margin: 0 auto; }
 
 /* ---------- cabeçalho da lista ---------- */
 .hero {
-  position: relative; overflow: hidden; border-radius: 24px; margin: 6px 0 16px; min-height: 150px;
+  position: relative; border-radius: 24px; margin: 6px 0 16px; min-height: 150px;   /* sem overflow:hidden → a neve pode ficar por cima, como nos outros cartões */
   background: linear-gradient(120deg, color-mix(in srgb, var(--accent) 45%, #0e0e18), #12121c 70%);
   border: 1px solid var(--line2); box-shadow: var(--shadow); animation: fadeUp .35s var(--ease);
 }
-.hero-back { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: .38; mask-image: linear-gradient(90deg, transparent 0%, #000 55%); -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 55%); }
-.hero-in { position: relative; padding: 22px 22px 18px; display: flex; flex-direction: column; gap: 6px; background: linear-gradient(90deg, rgba(8, 8, 14, .78), rgba(8, 8, 14, .1)); min-height: 150px; justify-content: flex-end; }
+.hero-back { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; opacity: .38; mask-image: linear-gradient(90deg, transparent 0%, #000 55%); -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 55%); }
+.hero-in { position: relative; border-radius: inherit; padding: 22px 22px 18px; display: flex; flex-direction: column; gap: 6px; background: linear-gradient(90deg, rgba(8, 8, 14, .78), rgba(8, 8, 14, .1)); min-height: 150px; justify-content: flex-end; }
 .hero-title { display: flex; align-items: center; gap: 10px; }
 .hero-title h1 { font-size: clamp(1.5rem, 4vw, 2.2rem); font-weight: 800; margin: 0; }
 .hero-emoji { font-size: 2rem; filter: drop-shadow(0 4px 12px rgba(0, 0, 0, .5)); }
@@ -662,10 +663,7 @@ html[data-festa-style~="spooky"] .tab.on::after { background: linear-gradient(90
 html[data-festa-style~="spooky"] .card:hover .poster-wrap { box-shadow: 0 18px 40px rgba(0, 0, 0, .6), 0 0 0 2px rgba(140, 255, 120, .55), 0 0 26px rgba(120, 255, 100, .25); }
 
 /* ---------- 💘 NAMORADOS: corações discretos ---------- */
-html[data-festa-style~="love"] .btn:not(.ghost)::before {
-  content: '♥'; position: absolute; top: -8px; right: -5px; font-size: 14px; line-height: 1; color: #ff6fa3; pointer-events: none;
-  text-shadow: 0 0 8px rgba(255, 111, 163, .8); animation: beat 1.6s ease-in-out infinite;
-}
+/* (os corações nos botões passaram a ser os «pousados» do festas.js) */
 @keyframes beat { 0%, 60%, 100% { transform: scale(1); } 20% { transform: scale(1.25); } 40% { transform: scale(.95); } }
 html[data-festa-style~="love"] .welcome::after, html[data-festa-style~="love"] .hero::after {
   content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: .3;
@@ -881,3 +879,117 @@ html[data-festa] .festa-chip::after { content: ''; position: absolute; inset: -3
   .search-box kbd { display: block; }
   .search-box input:focus + kbd, .search-box input:not(:placeholder-shown) + kbd { display: none; }
 }
+
+/* ---------- elenco ---------- */
+.crew-line { margin: 2px 0 4px; color: #d4d4e4; }
+.crew-line .link { font: inherit; font-weight: 650; color: #fff; padding: 0; }
+.section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.section-head h3 { margin: 0 0 10px; }
+.cast-rail { display: flex; gap: 10px; overflow-x: auto; scroll-snap-type: x proximity; scrollbar-width: none; padding: 2px 2px 4px; margin: 0 -2px; }
+.cast-rail::-webkit-scrollbar { display: none; }
+.cast-card { flex: 0 0 96px; scroll-snap-align: start; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 2px; border: 0; border-radius: 14px;
+  background: none; color: inherit; cursor: pointer; text-align: center; font: inherit; transition: background .15s, transform .15s var(--ease); }
+.cast-card:hover { background: rgba(255, 255, 255, .05); }
+.cast-card:active { transform: scale(.96); }
+.cast-face { width: 76px; height: 76px; border-radius: 50%; object-fit: cover; background: #232333; box-shadow: 0 6px 18px rgba(0, 0, 0, .4), inset 0 0 0 1px rgba(255, 255, 255, .08); flex: 0 0 auto; }
+.cast-face.ph { display: grid; place-items: center; font-weight: 800; font-size: 1.15rem; color: #c9c9dc; background: linear-gradient(135deg, #2c2c40, #1b1b28); }
+.cast-card .cn { font-weight: 700; font-size: .8rem; line-height: 1.2; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 2px; }
+.cast-card .cr { font-size: .74rem; line-height: 1.2; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.cast-card .eps { font-size: .7rem; color: var(--muted); opacity: .8; }
+.cast-list { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.cast-row { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border: 0; border-radius: 14px; background: rgba(255, 255, 255, .03); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.cast-row:hover { background: rgba(255, 255, 255, .07); }
+.cast-row .cast-face { width: 46px; height: 46px; font-size: .9rem; box-shadow: none; }
+.cast-txt { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+/* qualquer linha que desliza para o lado: esbatido do lado onde há mais */
+.hscroll.more-r { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent); }
+.hscroll.more-l { -webkit-mask-image: linear-gradient(90deg, transparent, #000 40px); mask-image: linear-gradient(90deg, transparent, #000 40px); }
+.hscroll.more-l.more-r { -webkit-mask-image: linear-gradient(90deg, transparent, #000 40px, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(90deg, transparent, #000 40px, #000 calc(100% - 40px), transparent); }
+
+/* ---------- decorações das outras festas (Ano Novo, Namorados, Carnaval) ---------- */
+.snowcap.deco { filter: none; }
+/* Ano Novo: fita dourada */
+.snowcap.gold .tinsel { transform-box: fill-box; transform-origin: 50% 0; }
+.snowcap.gold .tinsel.swing { animation: tswing .95s cubic-bezier(.3, .7, .4, 1); }
+.snowcap.gold .tinsel.swing2 { animation: tswing2 .7s ease-out; }
+.snowcap.gold .tshine { animation: tshine 2.6s steps(13) infinite; }
+@keyframes tswing { 18% { transform: scaleY(1.6); } 42% { transform: scaleY(.7); } 66% { transform: scaleY(1.2); } 84% { transform: scaleY(.94); } }
+@keyframes tswing2 { 30% { transform: scaleY(1.3); } 65% { transform: scaleY(.88); } }
+@keyframes tshine { to { stroke-dashoffset: -10.2; } }
+/* Namorados: corações pousados */
+.snowcap.love .hb { transform-box: fill-box; transform-origin: 50% 100%; animation: hbeat 3.2s ease-in-out infinite; }
+.snowcap.love .hb.hop { animation: hhop .5s cubic-bezier(.3, 1.6, .5, 1); }
+.snowcap.love .hb.fly { animation: hfly .95s ease-out forwards; }
+.snowcap.love .hb.back { animation: hback .6s cubic-bezier(.3, 1.6, .5, 1); }
+@keyframes hbeat { 0%, 30%, 100% { transform: scale(1); } 6% { transform: scale(1.16); } 12% { transform: scale(1); } 18% { transform: scale(1.09); } }
+@keyframes hhop { 40% { transform: translateY(-5px) scale(1.12); } }
+@keyframes hfly { to { transform: translate(var(--dx, 0), -34px) rotate(var(--dr, 0)) scale(1.3); opacity: 0; } }
+@keyframes hback { from { transform: scale(0); opacity: 0; } 60% { transform: scale(1.25); opacity: 1; } }
+/* Carnaval: montinho de confetis */
+.snowcap.confetti .cf { transform-box: fill-box; transform-origin: center; }
+.snowcap.confetti .cf.fly { animation: cfly .9s cubic-bezier(.2, .6, .4, 1) forwards; }
+.snowcap.confetti .cf.gone { opacity: 0; }
+.snowcap.confetti .cf.drop { animation: cdrop .55s ease-out; }
+@keyframes cfly { to { transform: translate(var(--dx), var(--dy)) rotate(var(--dr)); opacity: 0; } }
+@keyframes cdrop { from { transform: translateY(-12px); opacity: 0; } }
+/* «Só cores» e quem pede menos movimento: decorações paradas */
+.snowcap.still .hb, .snowcap.still .tshine, .snowcap.still .cstar { animation: none; }
+@media (prefers-reduced-motion: reduce) { .snowcap.love .hb, .snowcap.gold .tshine { animation: none; } }
+
+/* ---------- modo eficiente (telemóveis e computadores lentos): os MESMOS efeitos, mais baratos ----------
+   1) desfoque só onde se nota (barras de cima e de baixo, mais leve); nas etiquetas pequenas, fundo sólido (à vista é igual)
+   2) animações contínuas continuam, mas em "passos" → o telemóvel redesenha poucas vezes por segundo em vez de 60
+   3) cada decoração fica na sua própria camada → redesenhar um brilho não obriga a redesenhar o cartão todo */
+html.lite .top { -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); background: rgba(8, 8, 14, .8); }
+html.lite .tabs { -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); background: rgba(18, 18, 28, .88); }
+html.lite .score, html.lite .quick-act, html.lite .stat, html.lite .toast, html.lite .update-bar, html.lite .tour.center,
+html.lite .modal-head, html.lite .modal.quiet-head.scrolled .modal-head { -webkit-backdrop-filter: none; backdrop-filter: none; }
+html.lite .score, html.lite .quick-act { background: rgba(10, 10, 16, .82); }
+html.lite .stat { background: rgba(14, 14, 22, .78); }
+html.lite .toast, html.lite .update-bar { background: rgba(28, 28, 40, .97); }
+html.lite .modal.quiet-head.scrolled .modal-head { background: rgba(15, 15, 24, .96); }
+/* o fundo das janelas fica por cima da neve a cair: com desfoque, teria de ser recalculado a cada floco */
+html.lite .modal-wrap { -webkit-backdrop-filter: none; backdrop-filter: none; background: rgba(4, 4, 8, .82); }
+html.lite .snowcap { will-change: transform; }
+html.lite .snowcap .sp { animation-timing-function: steps(3, end); }
+html.lite .snowcap .cstar { animation-timing-function: steps(14, end); }
+html.lite .snowcap .drip { animation-timing-function: steps(16, end); }
+html.lite .snowman:not(.hop) .sm-body { animation-timing-function: steps(10, end); }
+html.lite .snowcap.love .hb:not(.fly):not(.back):not(.hop) { animation-timing-function: steps(18, end); }
+html.lite .welcome::after, html.lite .hero::after { animation-timing-function: steps(40); }
+html.lite .btn::before, html.lite .seg button.on::before { animation-timing-function: steps(22); }
+html.lite[data-festa-style~="ember"] .btn:not(.ghost) { animation-timing-function: steps(8); }
+html.lite .auth::before, html.lite .auth::after { animation-timing-function: steps(30); }
+.field-label { font-weight: 700; margin-top: 6px; }
+
+/* ---------- episódios ---------- */
+.section.eps .section-head h3 { margin-bottom: 6px; }
+.ep-bar { height: 6px; border-radius: 6px; background: rgba(255, 255, 255, .08); overflow: hidden; margin: 2px 0 8px; }
+.ep-bar i { display: block; height: 100%; width: 0; border-radius: inherit; background: linear-gradient(90deg, var(--accent), var(--ok)); transition: width .4s var(--ease); }
+.ep-now { margin: 0 0 8px; font-weight: 650; color: #e8e8f6; }
+.ep-help { margin: 0 0 8px; }
+.ep-seasons { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding-bottom: 4px; margin-bottom: 8px; }
+.ep-seasons::-webkit-scrollbar { display: none; }
+.ep-seasons .gchip { flex: 0 0 auto; }
+.ep-seasons .gchip small { opacity: .7; font-weight: 600; }
+.ep-seasons .gchip.done small { color: var(--ok); opacity: 1; }
+.ep-ask { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; margin-bottom: 8px; border-radius: 14px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); font-weight: 600; font-size: .9rem; animation: fadeUp .25s var(--ease); }
+.ep-list { display: flex; flex-direction: column; gap: 4px; }
+.ep-row { display: flex; align-items: center; gap: 8px; padding: 4px 6px 4px 4px; border-radius: 14px; background: rgba(255, 255, 255, .03); transition: background .15s; }
+.ep-row.cur { background: color-mix(in srgb, var(--accent) 18%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); }
+.ep-row.future { opacity: .55; }
+.ep-check { flex: 0 0 auto; width: 34px; height: 34px; border-radius: 10px; border: 2px solid var(--line2); background: transparent; color: #fff; font-weight: 900; font-size: 1rem; cursor: pointer; display: grid; place-items: center; transition: background .15s, border-color .15s, transform .15s var(--ease); }
+.ep-check[aria-pressed="true"] { background: var(--ok); border-color: var(--ok); color: #062b16; }
+.ep-check:active { transform: scale(.9); }
+.ep-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; padding: 6px 2px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.ep-title { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
+.ep-title b { flex: 0 0 auto; font-size: .86rem; }
+.ep-name { font-size: .9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ep-row.seen .ep-name, .ep-row.seen .ep-title b { color: var(--muted); }
+.ep-meta { font-size: .74rem; color: var(--muted); }
+.ep-meta:empty { display: none; }
+.ep-here { flex: 0 0 auto; min-width: 34px; height: 34px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line2); background: rgba(255, 255, 255, .04); color: var(--muted); font: 700 .8rem/1 inherit; cursor: pointer; }
+.ep-here:hover { color: #fff; border-color: var(--accent); }
+.ep-here.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.ep-foot { margin-top: 8px; }

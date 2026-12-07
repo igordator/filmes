@@ -14,7 +14,7 @@
     auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'filmes-auth' },
   });
 
-  const VERSION = '2.3.8';
+  const VERSION = '2.6.1';
   // Idioma escolhido neste dispositivo (app + títulos/descrições dos filmes)
   const LANG = (() => { try { const l = JSON.parse(localStorage.getItem('filmes.lang')); return l === 'en-US' ? 'en-US' : 'pt-PT'; } catch { return 'pt-PT'; } })();
   const LOCALE = LANG === 'en-US' ? 'en-GB' : 'pt-PT';
@@ -78,7 +78,7 @@
   const mtOf = (x) => (x && x.media_type === 'tv' ? 'tv' : 'movie');
   const keyOf = (x) => `${mtOf(x)}:${x.tmdb_id ?? x.id}`;
   const sameItem = (a, b) => a.tmdb_id === b.tmdb_id && mtOf(a) === mtOf(b);
-  const epText = (m) => (m && m.ep_number ? `T${m.ep_season || 1}·E${m.ep_number}` : '');
+  const epText = (m) => (m && m.ep_number ? `T${m.ep_season || 1}·E${m.ep_number}${m.progress_s ? ` · ${fmtTime(m.progress_s)}` : ''}` : '');
   // Estados: quero_ver · a_ver (parei a meio) · visto · desisti (vi uma parte e não acabei)
   const toSeeGroup = (s) => s === 'quero_ver' || s === 'a_ver';
   const tabOf = (s) => (toSeeGroup(s) ? 'quero_ver' : 'visto');
@@ -105,7 +105,7 @@
     setTimeout(() => t.classList.add('out'), ms);
     setTimeout(() => t.remove(), ms + 400);
   }
-  function modal(title, body, { wide = false, onClose } = {}) {
+  function modal(title, body, { wide = false, onClose, quietTitle = false } = {}) {
     const onKey = (e) => { if (e.key === 'Escape') close(); };
     const close = () => { wrap.remove(); document.removeEventListener('keydown', onKey); if (onClose) onClose(); };
     const wrap = h('div', { class: 'modal-wrap', onclick: (e) => { if (e.target === wrap) close(); } },
@@ -114,6 +114,11 @@
         h('div', { class: 'modal-body' }, body)));
     document.addEventListener('keydown', onKey);
     $('#modals').append(wrap);
+    if (quietTitle) {                                              // o título só aparece no topo depois de passar o título grande (sem repetir)
+      const box = wrap.firstChild;
+      box.classList.add('quiet-head');
+      box.addEventListener('scroll', () => { box.classList.toggle('scrolled', box.scrollTop > 4); box.classList.toggle('show-title', box.scrollTop > 110); }, { passive: true });
+    }
     return close;
   }
   function confirmBox(text, okLabel = 'Confirmar', danger = false) {
@@ -194,6 +199,7 @@
       if (op.status === 'desisti') return `🚫 Desistir de «${t}»${at}`;
       return op.status === 'visto' ? `✅ Marcar «${t}» como visto` : `↩️ Pôr «${t}» de volta em Quero ver`;
     }
+    if (op.type === 'eps') return `📺 «${t}»: episódios vistos`;
     return `🗑️ Remover «${t}»`;
   }
   function queueOp(pid, op) {
@@ -207,7 +213,7 @@
       Object.assign(b.ops[addIdx], { status: op.status, progress_s: op.progress_s ?? null, ep_season: op.ep_season ?? null, ep_number: op.ep_number ?? null });
       b.ops[addIdx].summary = summaryFor(b.ops[addIdx]);
     } else {
-      b.ops = b.ops.filter((o) => !(sameItem(o, op) && o.type === 'status' && op.type !== 'add'));
+      b.ops = b.ops.filter((o) => !(sameItem(o, op) && ((o.type === 'status' && op.type !== 'add' && op.type !== 'eps') || (o.type === 'eps' && op.type === 'eps'))));
       b.ops.push(op);
     }
     qd.batches = qd.batches.filter((x) => x.ops.length);
@@ -264,6 +270,7 @@
         cur.pending = cur.pending || 'status';
       }
       else if (op.type === 'remove' && cur) cur.pending = 'remove';
+      else if (op.type === 'eps' && cur) { cur.eps_seen = op.eps_seen; cur.pending = cur.pending || 'status'; }
     }
     return [...map.values()];
   }
@@ -333,12 +340,14 @@
         .eq('profile_id', pid).eq('media_type', mtOf(op)).eq('tmdb_id', op.tmdb_id));
     } else if (op.type === 'remove') {
       await q(sb.from('movies').delete().eq('profile_id', pid).eq('media_type', mtOf(op)).eq('tmdb_id', op.tmdb_id));
+    } else if (op.type === 'eps') {
+      await q(sb.from('movies').update({ eps_seen: op.eps_seen }).eq('profile_id', pid).eq('media_type', 'tv').eq('tmdb_id', op.tmdb_id));
     }
   }
   // prog = segundos (filme) ou { s: temporada, e: episódio } (série)
   const withProg = (op, p) => {
     if (op.status !== 'a_ver' && op.status !== 'desisti') return op;
-    if (p && typeof p === 'object' && Number.isInteger(p.e)) return { ...op, ep_season: p.s ?? 1, ep_number: p.e };
+    if (p && typeof p === 'object' && Number.isInteger(p.e)) return { ...op, ep_season: p.s ?? 1, ep_number: p.e, ...(Number.isFinite(p.t) && p.t > 0 ? { progress_s: Math.min(43200, Math.round(p.t)) } : {}) };
     return Number.isFinite(p) ? { ...op, progress_s: p } : op;
   };
   const addMovie = (item, status, prog) => doOp(S.profileId, withProg({ type: 'add', tmdb_id: item.tmdb_id ?? item.id, media_type: mtOf(item), status, title: item.title, movie: cleanMovie(item) }, prog));
@@ -394,6 +403,8 @@
         ? h('select', { class: 't-sel', 'aria-label': 'Temporada' }, list.map((x) => h('option', { value: String(x.n) }, `${L('Temporada', 'Season')} ${x.n}`)))
         : h('input', { type: 'number', inputmode: 'numeric', min: '1', max: '200', class: 't-num', 'aria-label': 'Temporada' });
       const eI = h('input', { type: 'number', inputmode: 'numeric', min: '1', max: '5000', class: 't-num', 'aria-label': 'Episódio' });
+      const tI = h('input', { type: 'number', inputmode: 'numeric', min: '0', max: '600', class: 't-num', 'aria-label': L('Minuto (opcional)', 'Minute (optional)'), placeholder: '—' });
+      if (initial && initial.t) tI.value = String(Math.round(initial.t / 60));
       sI.value = String((initial && initial.s) || (list[0] && list[0].n) || 1);
       eI.value = String((initial && initial.e) || 1);
       const info = h('p', { class: 'muted small t-info' });
@@ -405,11 +416,13 @@
       const save = () => {
         const s = parseInt(sI.value, 10), e = parseInt(eI.value, 10), n = eps();
         if (!(s >= 0 && s <= 200 && e >= 1 && e <= (n || 5000))) { err.hidden = false; err.textContent = n ? L(`O episódio tem de ser entre 1 e ${n}.`, `The episode must be between 1 and ${n}.`) : 'Esse episódio não parece certo.'; return; }
-        finish({ p: { s, e } });
+        const mins = parseInt(tI.value, 10);
+        finish({ p: { s, e, ...(mins > 0 && mins <= 600 ? { t: mins * 60 } : {}) } });
       };
       const close = modal(title, [
         intro ? h('p', null, intro) : null,
         h('div', { class: 't-row' }, h('span', null, L('T', 'S')), sI, h('span', null, 'E'), eI),
+        h('div', { class: 't-row' }, h('span', { class: 'muted' }, L('aos', 'at')), tI, h('span', { class: 'muted' }, L('min (opcional)', 'min (optional)'))),
         info, err,
         h('div', { class: 'row end wrap' },
           optional ? h('button', { class: 'btn ghost', onclick: () => finish({ p: null }) }, 'Sem episódio') : h('button', { class: 'btn ghost', onclick: () => finish(null) }, 'Cancelar'),
@@ -424,11 +437,11 @@
   async function stopAt(m, status, isNew) {
     if (mtOf(m) === 'tv') {
       const r = await episodeDialog(status === 'a_ver'
-        ? { title: '📺 Onde vais na série?', intro: `Em que episódio de «${m.title}» paraste?`, seasonList: m.season_list, initial: m.ep_number ? { s: m.ep_season, e: m.ep_number } : null }
-        : { title: '🚫 Desisti desta série', intro: 'Até que episódio aguentaste? (opcional)', seasonList: m.season_list, initial: m.ep_number ? { s: m.ep_season, e: m.ep_number } : null, optional: true });
+        ? { title: '📺 Onde vais na série?', intro: `Em que episódio de «${m.title}» paraste?`, seasonList: m.season_list, initial: m.ep_number ? { s: m.ep_season, e: m.ep_number, t: m.progress_s } : null }
+        : { title: '🚫 Desisti desta série', intro: 'Até que episódio aguentaste? (opcional)', seasonList: m.season_list, initial: m.ep_number ? { s: m.ep_season, e: m.ep_number, t: m.progress_s } : null, optional: true });
       if (!r) return false;
       const ok = isNew ? await addMovie(m, status, r.p) : await setStatus(m, status, r.p);
-      if (ok) toast(status === 'a_ver' ? `📺 Guardado: vais em ${epText({ ep_season: r.p.s, ep_number: r.p.e })}` : '🚫 Marcado como «desisti»');
+      if (ok) toast(status === 'a_ver' ? `📺 Guardado: vais em ${epText({ ep_season: r.p.s, ep_number: r.p.e, progress_s: r.p.t })}` : '🚫 Marcado como «desisti»');
       return ok;
     }
     const r = await timeDialog(status === 'a_ver'
@@ -441,20 +454,22 @@
   }
   const removeMovie = (m) => doOp(m.profile_id, { type: 'remove', tmdb_id: m.tmdb_id, media_type: mtOf(m), title: m.title });
 
-  async function saveRating(m, stars, note) {
+  // devolve true (guardada), 'offline' (fica na fila) ou false (erro); quiet = sem avisos (gravação automática)
+  async function saveRating(m, stars, note, quiet = false) {
     note = (note || '').slice(0, 2000);
     if (online() && typeof m.id === 'number') {
       try {
         await q(sb.from('ratings').upsert({ movie_id: m.id, user_id: S.uid, stars: stars || null, note: note || null, updated_at: new Date().toISOString() }));
-        await loadAll(); toast('⭐ Avaliação guardada'); return;
-      } catch (e) { if (!isNetErr(e)) { toast(e.message, 'err'); return; } }
+        await loadAll(); if (!quiet) toast('⭐ Avaliação guardada'); return true;
+      } catch (e) { if (!isNetErr(e)) { toast(e.message, 'err'); return false; } }
     }
     const qd = getQueueFresh();
     qd.ratings = qd.ratings.filter((r) => !(r.profile_id === m.profile_id && sameItem(r, m)));
     qd.ratings.push({ profile_id: m.profile_id, tmdb_id: m.tmdb_id, media_type: mtOf(m), stars: stars || null, note: note || null, at: new Date().toISOString() });
     setQueue(qd);
-    toast('📴 Avaliação guardada — sincroniza quando estiveres online', 'warn');
+    if (!quiet) toast('📴 Avaliação guardada — sincroniza quando estiveres online', 'warn');
     render();
+    return 'offline';
   }
 
   // Enviar o que foi feito offline
@@ -935,6 +950,16 @@
     if (online()) syncNow(true);
     if (S.started) return;
     S.started = true;
+    // atalho de teclado: «/» vai à pesquisa (a da Lista se estiveres na Lista; senão a do Explorar)
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey || $('.modal-wrap')) return;
+      if (e.target.closest && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+      e.preventDefault();
+      const here = $('#view input[type="search"]');
+      if (here) { here.focus(); here.select(); return; }
+      go('explorar');
+      requestAnimationFrame(() => { const i = $('#view input[type="search"]'); if (i) i.focus(); });
+    });
     subscribeRealtime();
     window.addEventListener('online', () => { toast('🌐 De volta online — a sincronizar…'); render(); subscribeRealtime(); syncNow(); });
     window.addEventListener('offline', () => { toast('📴 Sem internet. Podes continuar a mexer — fica tudo guardado.', 'warn', 5000); render(); });
@@ -1159,11 +1184,13 @@
     return h('div', { class: `prog ${m.status === 'desisti' ? 'gave-up' : ''}`, role: 'progressbar', 'aria-valuenow': String(p), 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-label': `${p}%` }, fillEl);
   }
   function starsText(n) { return n ? '★'.repeat(n) + '☆'.repeat(5 - n) : ''; }
+  const cardSig = (m, rs) => JSON.stringify([m.title, m.status, m.progress_s, m.ep_season, m.ep_number, m.media_type, m.pending, m.poster_path, m.vote_average, m.genres, m.added_by, m.runtime, isShared(m.profile_id), rs.map((r) => [r.user_id, r.stars]), memberName(m.added_by)]);
   function movieCard(m) {
     const rs = ratingsFor(m).filter((r) => r.stars);
-    const sig = JSON.stringify([m.title, m.status, m.progress_s, m.ep_season, m.ep_number, m.media_type, m.pending, m.poster_path, m.vote_average, m.genres, m.added_by, m.runtime, isShared(m.profile_id), rs.map((r) => [r.user_id, r.stars]), memberName(m.added_by)]);
-    return cached(`m:${m.profile_id}:${keyOf(m)}`, sig, () => buildMovieCard(m, rs));
+    return cached(`m:${m.profile_id}:${keyOf(m)}`, cardSig(m, rs), () => buildMovieCard(m, rs));
   }
+  // já existe pronto (e igual)? — para decidir se vale a pena desenhar aos bocadinhos
+  const cardReady = (m) => { const hit = cardCache.get(`m:${m.profile_id}:${keyOf(m)}`); return hit && hit.sig === cardSig(m, ratingsFor(m).filter((r) => r.stars)) ? hit.el : null; };
   function buildMovieCard(m, rs) {
     const open = () => openDetails(m.tmdb_id, m, null, mtOf(m));
     return h('article', { class: `card ${m.pending ? 'pending' : ''} ${m.pending === 'remove' ? 'removing' : ''}`, tabindex: '0', onclick: open, onkeydown: (e) => { if (e.key === 'Enter') open(); } },
@@ -1213,7 +1240,7 @@
     // «Quero ver» / «Já vi»: o cartão muda logo ali (também nas sagas e nas páginas de pessoas, que não são redesenhadas)
     const add = (status) => async (e) => {
       e.stopPropagation();
-      const card = e.currentTarget.closest('.card'), btns = [...card.querySelectorAll('.card-actions .btn')];
+      const card = e.currentTarget.closest('.card'), btns = [...card.querySelectorAll('.card-actions .btn, .quick-act')];
       const x = e.clientX, y = e.clientY;
       btns.forEach((b) => { b.disabled = true; });
       const ok = await addMovie(it, status);
@@ -1229,7 +1256,8 @@
     };
     return h('article', { class: 'card', tabindex: '0', onclick: open, onkeydown: (e) => { if (e.key === 'Enter') open(); } },
       h('div', { class: 'poster-wrap' }, posterEl(it.poster_path, it.title),
-        it.vote_average ? h('span', { class: 'score' }, `★ ${it.vote_average}`) : null),
+        it.vote_average ? h('span', { class: 'score' }, `★ ${it.vote_average}`) : null,
+        inList ? null : h('button', { class: 'quick-act', title: 'Já vi', 'aria-label': 'Já vi', onclick: add('visto') }, '✓')),
       isNew ? h('span', { class: 'badge new' }, 'NOVO') : mtOf(it) === 'tv' ? h('span', { class: 'badge kind' }, '📺 Série') : null,
       h('div', { class: 'card-body' },
         h('h3', { translate: 'no' }, it.title),
@@ -1237,8 +1265,7 @@
         h('div', { class: 'genres' }, (it.genres || []).slice(0, 2).map((g) => h('span', { class: 'g' }, g))),
         h('div', { class: 'card-actions' }, inList
           ? h('span', { class: 'in-list' }, { visto: '✅ Já visto', a_ver: '⏸️ A meio', desisti: '🚫 Desisti' }[inList.status] || '🍿 Na lista')
-          : [h('button', { class: 'btn small', onclick: add('quero_ver') }, '＋ Quero ver'),
-             h('button', { class: 'btn small ghost', onclick: add('visto') }, '✓ Já vi')])));
+          : h('button', { class: 'btn small', onclick: add('quero_ver') }, '＋ Quero ver'))));
   }
 
   /* -------------------------------- detalhes -------------------------------- */
@@ -1250,7 +1277,7 @@
       const base = findInProfile(tmdbId, S.profileId, mt) || stored || item || {};
       fill(body, ...detailsContent(tmdbId, { ...base, ...(full || {}), media_type: mt, _full: !!full }, draw, () => close()));
     };
-    const close = modal((stored || item || {}).title || (mt === 'tv' ? 'Série' : 'Filme'), body, { wide: true });
+    const close = modal((stored || item || {}).title || (mt === 'tv' ? 'Série' : 'Filme'), body, { wide: true, quietTitle: true });
     draw();
     if (!S.details.has(dk) && online()) {
       try {
@@ -1331,6 +1358,8 @@
             ? ['📺 Série', year(d.release_date), d.seasons ? plural(d.seasons, 'temporada', 'temporadas') : '', d.episodes ? plural(d.episodes, 'episódio', 'episódios') : '',
               d.runtime ? `${d.runtime} min/ep.` : '', d.ended === true ? 'Terminada' : d.ended === false ? 'Em exibição' : '']
             : [d.release_date ? fmtDay(d.release_date) : '', fmtRuntime(d.runtime)]).filter(Boolean).join(' · ')),
+          (d.directors || []).length ? h('div', { class: 'crew-line small' }, h('span', { class: 'muted' }, tv ? L('Criação', 'Created by') : L('Realização', 'Directed by')), ' ',
+            d.directors.map((p, i) => [i ? ', ' : '', h('button', { class: 'link', translate: 'no', onclick: () => openPerson(p.id, { title: p.name }) }, p.name)])) : null,
           scoresRow(d),
           d.tagline ? h('p', { class: 'tagline', translate: 'no' }, `“${d.tagline}”`) : null,
           h('div', { class: 'genres' }, (d.genres || []).map((g) => h('span', { class: 'g' }, g)))))));
@@ -1357,8 +1386,8 @@
         parts.push(h('div', { class: 'prog-box' }, bar,
           h('div', { class: 'muted small' }, `${fmtTime(inList.progress_s)} de ${fmtRuntime(mv.runtime)} · ${p}%${s === 'a_ver' && p < 100 ? ` · faltam ${fmtTime(mv.runtime * 60 - inList.progress_s)}` : ''}`)));
       }
-      parts.push(h('div', { class: 'row wrap' },
-        s === 'quero_ver' ? [
+      // ações: a principal em destaque, as outras em grelha certinha, «Remover» discreto (para não se carregar sem querer)
+      const acts = s === 'quero_ver' ? [
           act('✅ Marcar como visto', () => setStatus(inList, 'visto'), 'btn'),
           act(tv ? '📺 Estou a ver…' : '⏸️ Parei a meio…', () => stopAt(mv, 'a_ver')),
           act('🚫 Desisti…', () => stopAt(mv, 'desisti')),
@@ -1378,20 +1407,25 @@
           act('↩️ Voltar a Quero ver', () => setStatus(inList, 'quero_ver')),
         ] : [
           act('↩️ Voltar a Quero ver', () => setStatus(inList, 'quero_ver')),
-        ],
-        h('button', { class: 'btn danger ghost', onclick: async () => {
-          if (!(await confirmBox(`Remover «${inList.title}» de «${curProfile().name}»?`, 'Remover', true))) return;
-          await removeMovie(inList); close();
-        } }, '🗑️ Remover')));
-      parts.push(ratingBox(inList, redraw));
+        ];
+      parts.push(actionBlock(acts, h('button', { class: 'link danger d-del', onclick: async () => {
+        if (!(await confirmBox(`Remover «${inList.title}» de «${curProfile().name}»?`, 'Remover', true))) return;
+        await removeMovie(inList); close();
+      } }, '🗑️ Remover da lista')));
+      parts.push(ratingBox(inList));
     } else {
-      parts.push(h('div', { class: 'row wrap' },
+      parts.push(actionBlock([
         h('button', { class: 'btn', onclick: async () => { await addMovie(d.id ? d : { ...d, id: tmdbId }, 'quero_ver'); redraw(); } }, `＋ Quero ver em ${curProfile().name}`),
         h('button', { class: 'btn ghost', onclick: async () => { await addMovie(d.id ? d : { ...d, id: tmdbId }, 'visto'); redraw(); } }, '✓ Já vi'),
         act(tv ? '📺 Estou a ver…' : '⏸️ Estou a meio…', () => stopAt({ ...d, id: d.id || tmdbId }, 'a_ver', true)),
-        act('🚫 Vi e desisti…', () => stopAt({ ...d, id: d.id || tmdbId }, 'desisti', true))));
+        act('🚫 Vi e desisti…', () => stopAt({ ...d, id: d.id || tmdbId }, 'desisti', true))]));
     }
 
+    if (tv && S.profileId) {                                       // episódios: marcar vistos, onde vou e em que minuto
+      const eb = episodesBox(d, tmdbId, () => findInProfile(tmdbId, S.profileId, 'tv'), redraw);
+      if (eb) parts.push(eb);
+    }
+    if ((d.cast || []).length) parts.push(castBox(d, tv));      // quem entra (logo a seguir às ações, antes de «Onde ver»)
     // onde ver — primeiro os cinemas (quando o filme está em exibição ou a estrear no país escolhido)
     const cine = cinemaBox(d);
     if (cine) parts.push(cine);
@@ -1413,8 +1447,237 @@
     parts.push(h('div', { class: 'row wrap' }, links));
     return parts;
   }
-  // Série: +1 episódio (passa para a temporada seguinte quando acaba a atual)
-  function nextEpisode(m, d) {
+  // ======================= episódios de séries =======================
+  // Vistos guardados em forma compacta: «1:1-10;2:1-3,5» (temporada:episódios;…)
+  function parseEps(str) {
+    const map = new Map();
+    if (typeof str !== 'string' || !str) return map;
+    for (const part of str.split(';')) {
+      const [sn, list] = part.split(':');
+      const s = parseInt(sn, 10);
+      if (!(s >= 0) || !list) continue;
+      const set = map.get(s) || new Set();
+      for (const r of list.split(',')) {
+        const [a, b] = r.split('-').map((x) => parseInt(x, 10));
+        if (!(a >= 1)) continue;
+        const to = b >= a ? Math.min(b, a + 5000) : a;
+        for (let e = a; e <= to; e++) set.add(e);
+      }
+      if (set.size) map.set(s, set);
+    }
+    return map;
+  }
+  function fmtEps(map) {
+    const out = [];
+    for (const s of [...map.keys()].sort((a, b) => a - b)) {
+      const eps = [...map.get(s)].sort((a, b) => a - b);
+      if (!eps.length) continue;
+      const rs = [];
+      let a = eps[0], p = a;
+      for (const e of eps.slice(1)) { if (e === p + 1) { p = e; continue; } rs.push(a === p ? `${a}` : `${a}-${p}`); a = p = e; }
+      rs.push(a === p ? `${a}` : `${a}-${p}`);
+      out.push(`${s}:${rs.join(',')}`);
+    }
+    while (out.length && out.join(';').length > 6000) out.pop();
+    return out.length ? out.join(';') : null;
+  }
+  const epsOp = (m, str) => ({ type: 'eps', tmdb_id: m.tmdb_id, media_type: 'tv', eps_seen: str, title: m.title });
+  const countSeen = (map, seasonList) => (seasonList || []).filter((x) => x.n > 0)
+    .reduce((acc, x) => acc + [...(map.get(x.n) || [])].filter((e) => e <= x.eps).length, 0);
+
+  // nomes/durações dos episódios (guardados no dispositivo; offline mostra só os números)
+  const seasonMem = new Map();
+  async function seasonData(id, n) {
+    const key = `${LANG}:${id}:${n}`;
+    if (seasonMem.has(key)) return seasonMem.get(key);
+    const all = lsGet('filmes.seasons', {});
+    if (all[key] && Date.now() - all[key].t < 7 * 864e5) { seasonMem.set(key, all[key].d); return all[key].d; }
+    if (!online()) return all[key] ? all[key].d : null;
+    try {
+      const d = await callFn('tmdb', { lang: LANG, region: COUNTRY, action: 'season', id, season: n });
+      seasonMem.set(key, d);
+      const keys = Object.keys(all).sort((a, b) => all[a].t - all[b].t);
+      while (keys.length > 40) delete all[keys.shift()];
+      all[key] = { t: Date.now(), d };
+      lsSet('filmes.seasons', all);
+      return d;
+    } catch { return all[key] ? all[key].d : null; }
+  }
+
+  function episodesBox(d, tmdbId, getInList, redraw) {
+    const seasons = (d.season_list || []).filter((x) => x.eps > 0).sort((a, b) => (a.n === 0) - (b.n === 0) || a.n - b.n);   // Especiais no fim
+    const box = h('div', { class: 'section eps' });
+    if (!seasons.length) {
+      if (!d._full) box.append(h('h3', null, '📺 Episódios'), h('p', { class: 'muted small' }, online() ? 'A carregar episódios…' : '📴 Liga-te à internet para veres a lista de episódios.'));
+      return d._full ? null : box;
+    }
+    const main = seasons.filter((x) => x.n > 0);
+    const total = main.reduce((a, x) => a + x.eps, 0);
+    let seen = parseEps((getInList() || {}).eps_seen);
+    const m0 = getInList();
+    const firstUnseen = () => { for (const x of main) for (let e = 1; e <= x.eps; e++) if (!(seen.get(x.n) || new Set()).has(e)) return { s: x.n, e }; return null; };
+    const fu = firstUnseen();
+    let cur = m0 && m0.ep_number && seasons.some((x) => x.n === (m0.ep_season || 1)) ? (m0.ep_season || 1) : fu ? fu.s : (main[0] || seasons[0]).n;
+    let ask = null, saveT = 0, saving = Promise.resolve();
+    const names = new Map(), showAll = new Set();
+
+    // guarda (agrupa vários toques seguidos num só envio)
+    async function flush() {
+      clearTimeout(saveT); saveT = 0;
+      const m = getInList();
+      if (!m) return;
+      const str = fmtEps(seen);
+      if (str === (m.eps_seen || null)) return;
+      saving = saving.then(() => doOp(m.profile_id, epsOp(m, str)));
+      await saving;
+    }
+    const later = () => { clearTimeout(saveT); saveT = setTimeout(flush, 900); };
+    async function ensureInList() {
+      const m = getInList();
+      if (m) return m;
+      if (!S.profileId) { toast('Cria ou escolhe uma lista primeiro.', 'warn'); return null; }
+      const fe = firstUnseen() || { s: cur, e: 1 };
+      if (!(await addMovie({ ...d, id: tmdbId }, 'a_ver', fe))) return null;
+      toast(`📺 «${d.title}» → ${curProfile().name} (${L('a ver', 'watching')})`);
+      return getInList();
+    }
+    const setOf = (s) => { if (!seen.has(s)) seen.set(s, new Set()); return seen.get(s); };
+    const epsIn = (s) => (seasons.find((x) => x.n === s) || {}).eps || 0;
+    function nextAfter(s, e) {
+      for (const x of main) {
+        if (x.n < s) continue;
+        for (let k = x.n === s ? e + 1 : 1; k <= x.eps; k++) if (!setOf(x.n).has(k)) return { s: x.n, e: k };
+      }
+      return null;
+    }
+    function askLater(text, yes) {
+      ask = { text, yes };
+      draw();
+      const mine = ask;
+      setTimeout(() => { if (ask === mine) { ask = null; draw(); } }, 9000);
+    }
+    async function toggle(s, e) {
+      if (!(await ensureInList())) return;
+      const set = setOf(s), on = !set.has(e);
+      if (on) set.add(e); else set.delete(e);
+      draw(); later();
+      if (!on) return;
+      const missing = [];
+      for (let k = 1; k < e; k++) if (!set.has(k)) missing.push(k);
+      if (missing.length) {
+        askLater(missing.length === e - 1 ? L(`Marcar também E1–E${e - 1} como vistos?`, `Also mark E1–E${e - 1} as watched?`)
+          : L(`Marcar também os ${missing.length} anteriores como vistos?`, `Also mark the ${missing.length} earlier ones as watched?`),
+        () => { missing.forEach((k) => set.add(k)); draw(); later(); afterMarked(); });
+      }
+      await afterMarked();
+    }
+    // depois de marcar: se o episódio onde estavas ficou visto, passa para o seguinte por ver; se viste tudo, pergunta
+    async function afterMarked() {
+      const m = getInList();
+      if (m && m.status === 'a_ver' && m.ep_number && setOf(m.ep_season || 1).has(m.ep_number)) {
+        await flush();
+        const nx = nextAfter(m.ep_season || 1, m.ep_number);
+        if (nx) { if (await setStatus(m, 'a_ver', nx)) { toast(`📺 ${L('Próximo', 'Next')}: ${epText({ ep_season: nx.s, ep_number: nx.e })}`); redraw(); } }
+      }
+      if (countSeen(seen, seasons) >= total && total) {
+        await flush();
+        const mm = getInList();
+        if (mm && mm.status !== 'visto' && await confirmBox(L(`🎉 Viste todos os episódios de «${d.title}»! Marcar a série como vista?`, `🎉 You watched every episode of «${d.title}»! Mark the series as watched?`), L('Marcar como vista', 'Mark as watched'))) {
+          if (await setStatus(mm, 'visto')) redraw();
+        }
+      }
+    }
+    async function here(s, e) {
+      const m = await ensureInList();
+      if (!m) return;
+      const ep = (names.get(s) || []).find((x) => x.n === e) || {};
+      const isCur = (m.ep_season || 1) === s && m.ep_number === e;
+      const r = await timeDialog({ title: `▶️ ${L('Vou no', "I'm on")} ${epText({ ep_season: s, ep_number: e })}`, intro: L('Em que minuto do episódio vais? (opcional)', 'What minute of the episode are you at? (optional)'),
+        runtime: ep.runtime || d.runtime, initial: isCur ? m.progress_s : 0, optional: true });
+      if (!r) return;
+      await flush();
+      if (!(await setStatus(m, 'a_ver', { s, e, t: r.s }))) return;
+      toast(`▶️ ${epText({ ep_season: s, ep_number: e, progress_s: r.s })}`);
+      // marcar os anteriores?
+      const missing = [];
+      for (const x of main) for (let k = 1; k <= x.eps && (x.n < s || (x.n === s && k < e)); k++) if (!setOf(x.n).has(k)) missing.push([x.n, k]);
+      redraw();
+      if (missing.length && await confirmBox(L(`Marcar como vistos os ${missing.length} episódios antes deste?`, `Mark the ${missing.length} episodes before this one as watched?`), L('Sim, marcar', 'Yes, mark them'))) {
+        missing.forEach(([sn, k]) => setOf(sn).add(k));
+        await flush(); redraw();
+      }
+    }
+    function seasonAll(s, on) {
+      ensureInList().then((m) => {
+        if (!m) return;
+        const set = setOf(s);
+        for (let k = 1; k <= epsIn(s); k++) if (on) set.add(k); else set.delete(k);
+        draw(); later();
+        if (on) afterMarked();
+      });
+    }
+    function loadNames(s) {
+      if (names.has(s)) return;
+      names.set(s, []);
+      seasonData(tmdbId, s).then((sd) => { if (sd && Array.isArray(sd.episodes)) { names.set(s, sd.episodes); if (box.isConnected || !box.parentNode) draw(); } });
+    }
+    function draw() {
+      const m = getInList();
+      const seenN = countSeen(seen, seasons);
+      const pct = total ? Math.round((seenN / total) * 100) : 0;
+      loadNames(cur);
+      const list = names.get(cur) || [];
+      const today = new Date().toISOString().slice(0, 10);
+      const set = setOf(cur), n = epsIn(cur);
+      const rows = [];
+      let from = 1, to = n;
+      if (n > 30 && !showAll.has(cur)) {
+        const focus = m && (m.ep_season || 1) === cur && m.ep_number ? m.ep_number : ([...Array(n)].findIndex((_, i) => !set.has(i + 1)) + 1 || 1);
+        from = Math.max(1, focus - 4); to = Math.min(n, from + 24);
+      }
+      for (let e = from; e <= to; e++) {
+        const ep = list.find((x) => x.n === e) || {};
+        const isSeen = set.has(e), isCur = !!(m && m.status === 'a_ver' && (m.ep_season || 1) === cur && m.ep_number === e);
+        const future = ep.air_date && ep.air_date > today;
+        rows.push(h('div', { class: `ep-row ${isSeen ? 'seen' : ''} ${isCur ? 'cur' : ''} ${future ? 'future' : ''}` },
+          h('button', { class: 'ep-check', 'aria-pressed': String(isSeen), 'aria-label': `E${e}: ${isSeen ? L('visto — tocar para desmarcar', 'watched — tap to unmark') : L('marcar como visto', 'mark as watched')}`, onclick: () => toggle(cur, e) }, isSeen ? '✓' : ''),
+          h('button', { class: 'ep-main', onclick: () => toggle(cur, e) },
+            h('span', { class: 'ep-title' }, h('b', null, `E${e}`), ep.name ? h('span', { class: 'ep-name', translate: 'no' }, ep.name) : null),
+            h('span', { class: 'ep-meta' }, [ep.runtime ? `${ep.runtime} min` : '', ep.air_date ? (future ? `${L('estreia', 'airs')} ${fmtDay(ep.air_date)}` : fmtDay(ep.air_date)) : ''].filter(Boolean).join(' · '))),
+          h('button', { class: `ep-here ${isCur ? 'on' : ''}`, title: L('Vou neste episódio', "I'm on this episode"), 'aria-label': L(`Vou no episódio ${e}`, `I'm on episode ${e}`), onclick: () => here(cur, e) },
+            isCur ? `▶ ${m.progress_s ? fmtTime(m.progress_s) : L('aqui', 'here')}` : '▶')));
+      }
+      const allOn = n > 0 && [...Array(n)].every((_, i) => set.has(i + 1));
+      const chips = scrollHint(h('div', { class: 'ep-seasons hscroll', role: 'tablist' }, seasons.map((x) => {
+        const c = [...(seen.get(x.n) || [])].filter((e) => e <= x.eps).length;
+        return h('button', { class: `gchip ${x.n === cur ? 'on' : ''} ${c >= x.eps ? 'done' : ''}`, role: 'tab', 'aria-selected': String(x.n === cur), onclick: () => { cur = x.n; ask = null; draw(); } },
+          x.n === 0 ? L('Especiais', 'Specials') : `${L('T', 'S')}${x.n}`, h('small', null, c >= x.eps ? ' ✓' : ` ${c}/${x.eps}`));
+      })));
+      fill(box,
+        h('div', { class: 'section-head' }, h('h3', null, '📺 Episódios'), h('span', { class: 'muted small' }, L(`${seenN} de ${total} vistos`, `${seenN} of ${total} watched`))),
+        h('div', { class: 'ep-bar', role: 'progressbar', 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100' }, h('i')),
+        m && m.status === 'a_ver' && m.ep_number ? h('p', { class: 'ep-now small' }, `▶️ ${L('Vais no', "You're on")} ${epText(m)}`) : h('p', { class: 'muted small ep-help' }, L('Toca num episódio para o marcar como visto · ▶ = «vou neste».', 'Tap an episode to mark it watched · ▶ = "I\'m on this one".')),
+        chips,
+        ask ? h('div', { class: 'ep-ask' }, h('span', null, ask.text), h('button', { class: 'btn small', onclick: () => { const a = ask; ask = null; a.yes(); } }, L('Sim', 'Yes')), h('button', { class: 'link muted', onclick: () => { ask = null; draw(); } }, L('Não', 'No'))) : null,
+        h('div', { class: 'ep-list' }, rows),
+        from > 1 || to < n ? h('button', { class: 'link', onclick: () => { showAll.add(cur); draw(); } }, L(`Mostrar os ${n} episódios`, `Show all ${n} episodes`)) : null,
+        h('div', { class: 'row wrap ep-foot' }, h('button', { class: 'btn ghost small', onclick: () => seasonAll(cur, !allOn) },
+          allOn ? L('↩️ Desmarcar esta temporada', '↩️ Unmark this season') : L('✓ Vi a temporada toda', '✓ I watched the whole season'))));
+      const bar = box.querySelector('.ep-bar i');
+      if (bar) bar.style.width = `${pct}%`;
+    }
+    draw();
+    box.flush = flush;
+    return box;
+  }
+
+  // Série: +1 episódio (passa para a temporada seguinte quando acaba a atual) — e marca o atual como visto
+  async function nextEpisode(m, d) {
+    if (m.ep_number) {
+      const map = parseEps(m.eps_seen), s0 = m.ep_season || 1;
+      if (!map.has(s0)) map.set(s0, new Set());
+      if (!map.get(s0).has(m.ep_number)) { map.get(s0).add(m.ep_number); await doOp(m.profile_id, epsOp(m, fmtEps(map))); m = findInProfile(m.tmdb_id, m.profile_id, 'tv') || m; }
+    }
     let s = m.ep_season || 1, e = (m.ep_number || 0) + 1;
     const list = (d.season_list || []).filter((x) => x.n > 0);
     const cur = list.find((x) => x.n === s);
@@ -1426,6 +1689,29 @@
     return setStatus(m, 'a_ver', { s, e }).then((ok) => { if (ok) toast(`📺 ${epText({ ep_season: s, ep_number: e })}`); return ok; });
   }
   // Página de uma pessoa: foto, biografia e filmes/séries
+  // Elenco: quem entra e que papel faz (toca numa pessoa para ver os filmes/séries dela)
+  const initials = (n) => String(n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+  function castFace(c, size) {
+    const src = imgUrl(c.profile_path, size);
+    return src ? h('img', { class: 'cast-face', src, alt: '', loading: 'lazy', decoding: 'async' }) : h('span', { class: 'cast-face ph', 'aria-hidden': 'true' }, initials(c.name));
+  }
+  const epsEl = (c, tv) => (tv && c.eps ? h('span', { class: 'eps' }, plural(c.eps, 'episódio', 'episódios')) : null);
+  function castBox(d, tv) {
+    const cast = d.cast;
+    const top = cast.slice(0, 15);
+    const rail = scrollHint(h('div', { class: 'cast-rail hscroll', role: 'list' }, top.map((c) => h('button', {
+      class: 'cast-card', role: 'listitem', title: c.character ? `${c.name} — ${c.character}` : c.name, onclick: () => openPerson(c.id, { title: c.name }),
+    }, castFace(c, 'w185'), h('span', { class: 'cn', translate: 'no' }, c.name), h('span', { class: 'cr', translate: 'no' }, c.character || '—'), epsEl(c, tv)))));
+    return h('div', { class: 'section cast' },
+      h('div', { class: 'section-head' }, h('h3', null, '🎭 Elenco'),
+        cast.length > top.length ? h('button', { class: 'link', onclick: () => openCast(d, tv) }, h('span', null, 'Ver todos'), ` (${cast.length})`) : null),
+      rail);
+  }
+  function openCast(d, tv) {
+    const list = h('div', { class: 'cast-list', role: 'list' }, d.cast.map((c) => h('button', { class: 'cast-row', role: 'listitem', onclick: () => openPerson(c.id, { title: c.name }) },
+      castFace(c, 'w185'), h('span', { class: 'cast-txt' }, h('b', { translate: 'no' }, c.name), h('span', { class: 'muted small' }, h('span', { translate: 'no' }, c.character || '—'), tv && c.eps ? ' · ' : null, epsEl(c, tv))), h('span', { class: 'muted', 'aria-hidden': 'true' }, '›'))));
+    modal(`🎭 ${d.title}`, h('div', { class: 'details' }, h('p', { class: 'muted small' }, 'Elenco completo — toca numa pessoa para veres onde mais entrou.'), list));
+  }
   async function openPerson(id, it = {}) {
     const body = h('div', { class: 'details' }, h('div', { class: 'grid' }, ...skeletonCards(6)));
     modal(it.title || L('Pessoa', 'Person'), body, { wide: true });
@@ -1483,23 +1769,46 @@
       h('div', { class: 'row end' }, h('a', { class: 'btn ghost small', href: `https://www.youtube.com/watch?v=${key}`, target: '_blank', rel: 'noopener noreferrer' }, 'Abrir no YouTube ↗')),
     ], { wide: true });
   }
-  function ratingBox(m, redraw) {
+  function actionBlock(list, extra = null) {
+    const [main, ...rest] = list;
+    main.classList.add('d-main');
+    rest.forEach((b, i) => { b.classList.add('d-s'); if (rest.length % 2 && i === rest.length - 1) b.classList.add('d-wide'); });
+    return h('div', { class: 'd-actions' }, main, rest, extra);
+  }
+  function ratingBox(m) {
     const all = ratingsFor(m);
     const mine = all.find((r) => r.user_id === S.uid) || {};
     let stars = mine.stars || 0;
     const starBtns = h('div', { class: 'stars', role: 'radiogroup', 'aria-label': 'A minha avaliação' });
+    // grava sozinha: ao tocar numa estrela e quando paras de escrever a nota (sem botão «Guardar»)
+    const status = h('span', { class: 'save-state muted small', 'aria-live': 'polite' }, mine.pending ? '⏳ por sincronizar' : '');
+    let timer = 0, saving = Promise.resolve();
+    const note = h('textarea', { rows: '2', maxlength: '2000', placeholder: 'Nota pessoal (opcional) — guarda-se sozinha',
+      oninput: () => { status.textContent = ''; clearTimeout(timer); timer = setTimeout(save, 1400); }, onblur: () => save() });
+    note.value = mine.note || '';
+    let lastSaved = JSON.stringify([stars, note.value.trim()]);
+    function save() {
+      clearTimeout(timer);
+      const key = JSON.stringify([stars, note.value.trim()]);
+      if (key === lastSaved) return saving;
+      lastSaved = key;
+      status.textContent = 'A guardar…'; status.className = 'save-state muted small';
+      saving = saving.then(async () => {
+        const r = await saveRating(m, stars, note.value.trim(), true);
+        status.textContent = r === 'offline' ? '⏳ Guardado no dispositivo — sincroniza quando houver internet' : r ? '✓ Guardado' : '⚠️ Não foi possível guardar';
+        status.className = `save-state small ${r === true ? 'ok' : r ? 'muted' : 'err'}`;
+      });
+      return saving;
+    }
     const drawStars = () => fill(starBtns, ...[1, 2, 3, 4, 5].map((n) => h('button', {
-      type: 'button', class: `star ${n <= stars ? 'on' : ''}`, 'aria-label': `${n} estrelas`,
-      onclick: () => { stars = stars === n ? 0 : n; drawStars(); },
+      type: 'button', class: `star ${n <= stars ? 'on' : ''}`, 'aria-label': `${n} estrelas`, role: 'radio', 'aria-checked': String(n === stars),
+      onclick: () => { stars = stars === n ? 0 : n; drawStars(); clearTimeout(timer); timer = setTimeout(save, 350); },
     }, '★')));
     drawStars();
-    const note = h('textarea', { rows: '2', maxlength: '2000', placeholder: 'Nota pessoal (opcional)…' });
-    note.value = mine.note || '';
     const others = all.filter((r) => r.user_id !== S.uid && (r.stars || r.note));
     return h('div', { class: 'section' },
       h('h3', null, '⭐ A minha avaliação'), starBtns, note,
-      h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: async () => { await saveRating(m, stars, note.value.trim()); redraw(); } }, 'Guardar avaliação'),
-        mine.pending ? h('span', { class: 'muted small' }, '⏳ por sincronizar') : null),
+      h('div', { class: 'row' }, status),
       others.length ? h('div', { class: 'others' }, others.map((r) => h('div', { class: 'other' },
         h('strong', null, memberName(r.user_id)), ' ', h('span', { class: 'gold' }, starsText(r.stars)), r.note ? h('div', { class: 'muted' }, r.note) : null))) : null);
   }
@@ -1602,12 +1911,12 @@
     } }, '⚙️ Filtros');
     const random = h('button', { class: 'btn', onclick: () => randomPick(filtered()) }, '🎲 Escolher');
     const seg = h('div', { class: 'seg', role: 'tablist' });
-    const typeTags = h('div', { class: 'type-tags', role: 'group', 'aria-label': 'Tipo' });
+    const typeTags = scrollHint(h('div', { class: 'type-tags', role: 'group', 'aria-label': 'Tipo' }));
     const count = h('div', { class: 'muted small count' });
     const grid = h('div', { class: 'grid' });
     const toolbar = h('div', { class: 'toolbar' }, text, filtersBtn, random);
     const hero = h('div', { class: 'hero' });
-    const root = h('section', { class: 'view' }, hero, seg, typeTags, toolbar, panel, count, grid);
+    const root = h('section', { class: 'view' }, hero, h('div', { class: 'list-bar' }, seg, typeTags), toolbar, panel, count, grid);
     let heroKey = '';
     const setStatusView = (x) => { if (S.listStatus !== x) { S.listStatus = x; v.update(); } };
     function drawHero(all) {
@@ -1689,7 +1998,30 @@
         const list = filtered();
         const lt = S.listType || 'all';
         count.textContent = list.length ? (lt === 'tv' ? plural(list.length, 'série', 'séries') : lt === 'movie' ? plural(list.length, 'filme', 'filmes') : plural(list.length, 'título', 'títulos')) : '';
-        fillGrid(grid, (list.length ? list.map(movieCard) : [h('div', { class: 'empty' },
+        // listas grandes: desenha logo os primeiros e o resto aos bocadinhos (o ecrã aparece na hora, mesmo no telemóvel)
+        const FIRST = 36;
+        const tok = (grid.drawTok = (grid.drawTok || 0) + 1);
+        const ready = list.map(cardReady);
+        if (list.length > FIRST + 24) {
+          const kids = grid.children;
+          if (kids.length === list.length && ready.every((n, i) => n && kids[i] === n)) return;   // nada mudou
+          const firstCards = list.slice(0, FIRST).map((m, i) => ready[i] || movieCard(m));
+          {
+            fill(grid, ...firstCards);
+            let i = FIRST;
+            const more = () => {
+              if (grid.drawTok !== tok || !grid.isConnected) return;   // entretanto mudou (outra aba/filtro) ou saíste: pára
+              const end = Math.min(list.length, i + 48);
+              const chunk = [];
+              for (; i < end; i++) chunk.push(ready[i] || movieCard(list[i]));
+              grid.append(...chunk);
+              if (i < list.length) requestAnimationFrame(more);
+            };
+            requestAnimationFrame(more);
+          }
+          return;
+        }
+        fillGrid(grid, (list.length ? list.map((m, i) => ready[i] || movieCard(m)) : [h('div', { class: 'empty' },
           all.length ? [h('div', { class: 'empty-ico' }, '🔎'), h('p', null, 'Nenhum filme com estes filtros.')]
             : status === 'quero_ver'
               ? [h('div', { class: 'empty-ico' }, '🍿'), h('h3', null, 'A lista está vazia'), h('p', null, 'Adiciona filmes a partir das estreias ou da pesquisa.'),
@@ -1716,6 +2048,29 @@
     all[kind] = out; lsSet(key, all);
     return out;
   }
+  // linhas de etiquetas que deslizam para o lado: esbatido onde há mais e roda do rato a deslizar (janelas estreitas)
+  function scrollHint(el) {
+    let pend = 0;
+    const upd = () => { if (!pend) pend = requestAnimationFrame(updNow); };
+    const updNow = () => {
+      pend = 0;
+      const max = el.scrollWidth - el.clientWidth;
+      el.classList.toggle('more-r', max > 4 && el.scrollLeft < max - 4);
+      el.classList.toggle('more-l', max > 4 && el.scrollLeft > 4);
+    };
+    el.classList.add('hscroll');
+    el.addEventListener('scroll', upd, { passive: true });
+    el.addEventListener('wheel', (e) => {
+      if (el.scrollWidth <= el.clientWidth + 2 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      const max = el.scrollWidth - el.clientWidth;
+      if ((e.deltaY < 0 && el.scrollLeft <= 0) || (e.deltaY > 0 && el.scrollLeft >= max)) return;   // no fim, deixa a página andar
+      e.preventDefault();
+      el.scrollLeft += e.deltaY;
+    }, { passive: false });
+    new ResizeObserver(upd).observe(el);
+    new MutationObserver(upd).observe(el, { childList: true });
+    return el;
+  }
   function exploreView() {
     const KINDS = [['multi', '✨ Tudo'], ['movie', '🎬 Filmes'], ['tv', '📺 Séries'], ['person', '👤 Pessoas'], ['collection', '🎞️ Sagas']];
     const HINT = { multi: '🔍 Procura um filme, série ou pessoa…', movie: '🔍 Procura um filme…', tv: '🔍 Procura uma série…', person: '🔍 Procura uma pessoa (ex.: Tom Hanks)…', collection: '🔍 Procura uma saga (ex.: Harry Potter)…' };
@@ -1730,8 +2085,8 @@
     const genre = h('select', { 'aria-label': 'Género', hidden: true, onchange: () => run() });   // o género escolhe-se pelos botões
     const sort = h('select', { 'aria-label': 'Ordenar', onchange: () => run() },
       [['popular', '🔥 Populares'], ['rating', '⭐ Mais bem avaliados'], ['recent', '🆕 Mais recentes']].map(([v2, l]) => h('option', { value: v2 }, l)));
-    const kinds = h('div', { class: 'type-tags kinds', role: 'tablist', 'aria-label': 'Tipo' });
-    const chips = h('div', { class: 'genre-chips' });
+    const kinds = scrollHint(h('div', { class: 'type-tags kinds', role: 'tablist', 'aria-label': 'Tipo' }));
+    const chips = scrollHint(h('div', { class: 'genre-chips' }));
     const msg = h('p', { class: 'muted small' });
     const results = h('div', { class: 'grid' });
     const browse = h('div', { class: 'browse' });
@@ -1825,7 +2180,7 @@
       } catch (err) { if (my === runId) msg.textContent = isNetErr(err) ? '📴 Sem internet.' : err.message; }
     }
     const root = h('section', { class: 'view' },
-      h('div', { class: 'search-head' }, input, kinds),
+      h('div', { class: 'search-head' }, h('div', { class: 'search-box' }, input, h('kbd', { title: 'Atalho: tecla /', 'aria-hidden': 'true' }, '/')), kinds),
       chips, h('div', { class: 'toolbar' }, genre, sort, clear, msg), results, browse, tmdbCredit());
     const v = {
       root,
@@ -1918,7 +2273,7 @@
             h('div', { class: 'avatar' }, initial),
             h('div', null, h('div', { class: 'set-name' }, me.display_name || 'Sem nome', S.isAdmin ? h('span', { class: 'tag' }, 'admin') : null),
               h('div', { class: 'muted small' }, `@${S.username || accountLabel(S.email)}`))),
-          h('div', { class: 'genre-chips jump' }, jump('perfil', '👤 Perfil'), jump('seguranca', '🛡️ Segurança'), S.isAdmin ? jump('admin', '👑 Administração') : null, jump('app', '📱 App')),
+          scrollHint(h('div', { class: 'genre-chips jump' }, jump('perfil', '👤 Perfil'), jump('seguranca', '🛡️ Segurança'), S.isAdmin ? jump('admin', '👑 Administração') : null, jump('app', '📱 App'))),
           sec('perfil', '👤 Perfil',
           card('✏️ O meu nome', h('form', { class: 'row', onsubmit: async (e) => {
             e.preventDefault(); const n = name.value.trim(); if (!n) return;
@@ -2426,6 +2781,17 @@
         h('button', { class: snd ? 'on' : '', onclick: () => setSnd(true) }, L('🔊 Com som', '🔊 Sound on')),
         h('button', { class: snd ? '' : 'on', onclick: () => setSnd(false) }, L('🔇 Sem som', '🔇 Muted'))),
       pref === 'off' ? null : h('p', { class: 'muted tiny' }, L('Os sons só tocam quando tocas no fundo, nas decorações ou no botão da festa — nunca sozinhos.', 'Sounds only play when you tap the background, the decorations or the festive button — never on their own.')),
+      h('div', { class: 'field-label small' }, L('⚡ Desempenho', '⚡ Performance')),
+      (() => {
+        const lp = lsGet('filmes.lite', 'auto'), on = document.documentElement.classList.contains('lite');
+        const setLite = (v) => { lsSet('filmes.lite', v); location.reload(); };
+        return [h('div', { class: 'seg' },
+          h('button', { class: lp === 'auto' ? 'on' : '', onclick: () => setLite('auto') }, L('🤖 Automático', '🤖 Automatic')),
+          h('button', { class: lp === 'on' ? 'on' : '', onclick: () => setLite('on') }, L('🪶 Leve', '🪶 Light')),
+          h('button', { class: lp === 'off' ? 'on' : '', onclick: () => setLite('off') }, L('💎 Completo', '💎 Full'))),
+        h('p', { class: 'muted tiny' }, L(`Agora: ${on ? 'modo leve' : 'modo completo'}. O modo leve mantém os efeitos, mas desenha-os de forma mais económica — mais fluido e gasta menos bateria nos telemóveis.`,
+          `Now: ${on ? 'light mode' : 'full mode'}. Light mode keeps the effects but draws them more economically — smoother and easier on the battery on phones.`))];
+      })(),
       h('div', { class: 'festa-list' }, rows.length ? rows : h('p', { class: 'muted small' }, '—')));
   }
 
@@ -2476,10 +2842,68 @@
     }).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ATTRS });
     walk(document.body);
   }
+  // As traduções (inglês) só se descarregam para quem usa a app em inglês
+  const loadI18n = () => (LANG !== 'en-US' || window.FILMES_I18N ? Promise.resolve() : new Promise((ok) => {
+    const s = document.createElement('script');
+    s.src = 'i18n.js'; s.onload = ok; s.onerror = ok;
+    document.head.append(s);
+  }));
+  // Atualizações: a app abre logo com a versão guardada; quando há uma nova, descarrega-se sozinha em segundo plano.
+  function setupUpdates() {
+    if (!('serviceWorker' in navigator)) return;
+    const hadController = !!navigator.serviceWorker.controller, born = Date.now();
+    navigator.serviceWorker.register('./sw.js').then((reg) => {
+      // a app no iPhone fica "acordada" dias seguidos: ao voltar a ela, vê se há versão nova (no máximo 1×/30 min)
+      let last = Date.now();
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && Date.now() - last > 30 * 60e3 && online()) { last = Date.now(); reg.update().catch(() => {}); }
+      });
+    }).catch(() => {});
+    let reloading = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloading) return;                      // primeira instalação: nada a fazer
+      const apply = () => { if (!reloading) { reloading = true; location.reload(); } };
+      if (Date.now() - born < 6000 && !$('.modal-wrap')) return apply();   // ainda a abrir → muda já, ninguém nota
+      showUpdateBar(apply);
+    });
+  }
+  function showUpdateBar(apply) {
+    if ($('.update-bar')) return;
+    const bar = h('div', { class: 'update-bar', role: 'status' },
+      h('span', null, '✨ Há uma versão nova da app'),
+      h('button', { class: 'btn small', onclick: apply }, 'Atualizar'),
+      h('button', { class: 'icon-btn', 'aria-label': 'Fechar', onclick: () => bar.remove() }, '✕'));
+    document.body.append(bar);
+    // se a app for para segundo plano, atualiza sozinha (quando voltares já está nova)
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && !$('.modal-wrap')) apply(); }, { once: true });
+  }
+  // Modo leve: telemóveis/tablets (ecrã tátil) e qualquer aparelho que se mostre lento.
+  // Tira os desfoques por trás e as animações contínuas; a neve/decorações ficam mais leves (ver festas.js).
+  function setupLite() {
+    const root = document.documentElement;
+    const pref = lsGet('filmes.lite', 'auto');                     // 'auto' | 'on' | 'off'
+    const touch = matchMedia('(hover: none) and (pointer: coarse)').matches;
+    if (pref === 'on' || (pref === 'auto' && touch)) root.classList.add('lite');
+    if (pref !== 'auto' || root.classList.contains('lite')) return;
+    // computador: mede os primeiros segundos; se estiver a "arrastar", passa a leve sozinho
+    let n = 0, t0 = 0, slow = 0;
+    const probe = (t) => {
+      if (document.hidden) { t0 = 0; n = 0; requestAnimationFrame(probe); return; }
+      if (!t0) t0 = t;
+      n++;
+      if (t - t0 < 2500) { requestAnimationFrame(probe); return; }
+      const fps = (n * 1000) / (t - t0);
+      if (fps < 40 && ++slow < 2) { n = 0; t0 = 0; requestAnimationFrame(probe); return; }   // confirma duas vezes
+      if (fps < 40) root.classList.add('lite');
+    };
+    setTimeout(() => requestAnimationFrame(probe), 4000);
+  }
   async function boot() {
+    setupLite();
+    await loadI18n();
     setupTranslator();
     setupFestas();
-    if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+    setupUpdates();
     // Sem internet: abre com o que está guardado no dispositivo, mesmo que a sessão já tenha expirado
     // (renova-se sozinha quando voltar a internet).
     if (!online()) {

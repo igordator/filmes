@@ -306,8 +306,9 @@
     return cfg.colors || ['#ffffff'];
   }
 
+  const lite = () => document.documentElement.classList.contains('lite');
   function resize() {
-    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    DPR = lite() ? Math.min(window.devicePixelRatio || 1, 1.25) : Math.min(window.devicePixelRatio || 1, 2);   // no telemóvel, ~1× chega (flocos são pontinhos)
     W = window.innerWidth; H = window.innerHeight;
     cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
@@ -318,8 +319,9 @@
     const k = cfg.kind === 'snow' ? 1.6 : cfg.kind === 'confetti' ? 0.55 : cfg.kind === 'fly' ? 0.16 : cfg.kind === 'fireworks' ? 0 : 0.32;
     const extra = cfg.extra && cfg.extra[country];
     if (cfg.kind === 'fireworks') return extra ? Math.max(3, Math.round(base * 0.12)) : 0;
-    if (cfg.kind === 'snow') return Math.max(26, Math.min(110, Math.round(base * 2.4)));     // muitos são flocos minúsculos ao fundo
-    return Math.max(3, Math.min(48, Math.round(base * k)));
+    const L = lite() ? 0.8 : 1;
+    if (cfg.kind === 'snow') return Math.round(L * Math.max(26, Math.min(110, Math.round(base * 2.4))));     // muitos são flocos minúsculos ao fundo
+    return Math.max(2, Math.round(L * Math.max(3, Math.min(48, Math.round(base * k)))));
   };
 
   function spawnAmbient(initial) {
@@ -399,7 +401,10 @@
     raf = requestAnimationFrame(step);
     if (document.hidden) return;
     const dt = Math.min(0.05, (now - last) / 1000 || 0.016);
-    if (now - last < 30) return;           // ~30 fps chega e poupa bateria
+    const lt = lite();
+    if (now - last < 30) return;                         // ~30 fps chega e poupa bateria
+    if (lt && now - scrollT < 180) return;              // leve: enquanto a página desliza, o deslizar tem prioridade
+    if (lt && cv.width > Math.round(W * 1.25) + 1) resize();
     last = now;
     ctx.clearRect(0, 0, W, H);
     const tgt = targetCount();
@@ -435,7 +440,7 @@
 
   // ---------- neve: onde pode pousar (topo dos cartões e botões, monte de neve, barra de baixo)
   // altura atual da neve em cima de um elemento (menor depois de a abanarem; os flocos pousam em cima dela)
-  const capTop = (el) => { const st = capState.get(el); const t = Number(el.dataset.capt) || 2; return st ? Math.max(2, t * st.k) : t; };
+  const capTop = (el) => { const st = capState.get(el); const t = Number(el.dataset.capt) || 2; return st && st.k != null ? Math.max(2, t * st.k) : t; };
   const LEDGE_SEL = '.welcome, .set-card, .notice, .hero, .seg, .btn:not(.ghost), #tabs';
   function findLedges() {
     const out = [];
@@ -452,11 +457,15 @@
     if (W > 720) out.push({ l: 0, r: W, y: H - 10, fixed: true, floor: true });       // monte de neve do fundo (computador)
     ledges = out;
   }
+  let scrollT = 0, ledgeTimer = 0;
   function onScroll() {
     const y = window.scrollY, dy = y - lastScrollY; lastScrollY = y;
     if (!dy) return;
+    scrollT = performance.now();
     for (const p of parts) if (p.t === 'landed' && !p.fixed) p.y -= dy;       // a neve pousada anda com a página
-    ledgeAt = 0;
+    // as "prateleiras" andam com a página (sem medir tudo outra vez a cada frame — isso pesava muito no iPhone)
+    for (const L of ledges) if (!L.fixed) L.y -= dy;
+    clearTimeout(ledgeTimer); ledgeTimer = setTimeout(() => { ledgeAt = 0; }, 250);
   }
   function drawSnow(p, dt, now, pNear) {
     if (p.t === 'landed') {                                    // pousado: fica um bocadinho e derrete
@@ -655,7 +664,7 @@
   // a sair um bocadinho para fora, com sombra, pingentes de gelo e um ou outro brilho. Sempre igual para o mesmo elemento.
   const CAP_SEL = '.btn, .welcome, .set-card, .notice, .seg, .hero, .modal-head, #tabs';
   const SVGNS = 'http://www.w3.org/2000/svg';
-  const caps = { on: false, motion: false, set: new Set(), mo: null, timer: 0, poll: 0, uid: 0 };
+  const caps = { on: false, kind: 'snow', motion: false, set: new Set(), mo: null, timer: 0, poll: 0, uid: 0 };
   const seeded = (seed) => () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   const hashStr = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
   const smooth = (e0, e1, x) => { const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
@@ -698,12 +707,19 @@
     delete el.dataset.capt;
     capState.delete(el);
   }                                  // elemento → estado do monte (para o abanar e o rato "limpar" a neve)
-  const isInside = (el) => el.classList.contains('hero') || el.classList.contains('modal-head');
+  const isInside = (el) => el.classList.contains('modal-head');
   // (lê o layout todo antes e só depois escreve: evita que o browser recalcule a página a cada monte)
   function buildCap(el, key, room, w = Math.round(el.offsetWidth), radius = null) {
     if (w < 28 || el.closest('.festa-garland, .tour')) return;
+    if (caps.kind !== 'snow') {
+      const rad = Math.min(w / 2, radius ?? (parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0));
+      if (caps.kind === 'gold') return buildGold(el, key, w, rad);
+      if (caps.kind === 'love') return buildLove(el, key, room, w, rad);
+      if (caps.kind === 'confetti') return buildConfetti(el, key, room, w, rad);
+      return;
+    }
     const small = el.classList.contains('small'), btn = el.classList.contains('btn');
-    const inside = el.classList.contains('hero') || el.classList.contains('modal-head');   // estes cortam o que sai para fora
+    const inside = el.classList.contains('modal-head');   // estes cortam o que sai para fora
     let maxT = btn ? (small ? 8 : 12) : inside ? 8 : el.id === 'tabs' ? 11 : 16;        // espessura máxima da neve
     const ice = btn ? (small ? 4 : 6) : 12;                                                // comprimento máximo dos pingentes
     const rad = inside ? 0 : Math.min(w / 2, radius ?? (parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0));
@@ -884,12 +900,13 @@
         z, r: 0.7 + z * 1.6, a: 0.95, ph: 0, tw: rnd(0, 6), sw: 0, rot: 0, vr: 0, life: rnd(1.1, 2), max: 2 });
     }
   }
-  function shakeCap(el, x) {
+  function shakeCap(el, x, y) {
     const st = capState.get(el);
     if (!st || !caps.motion) return;
     const now = performance.now();
     if (now - st.lastShake < 350) return;
     st.lastShake = now;
+    if (st.kind) { st.shake(x, y); return; }
     const k0 = st.k;
     capPuff(st, st.M * 0.6, st.w - st.M * 0.6, k0, 1);
     st.kt = Math.max(0.3, k0 * 0.4);
@@ -949,7 +966,19 @@
     if (!el) return;
     const inner = e.target.closest('a, button, input, select, textarea, label, [role="tab"], .card, .chip, .gchip');
     if (inner && inner !== el && el.contains(inner)) return;      // ex.: escrever num campo dentro do cartão não abana a neve
-    shakeCap(el, e.clientX);
+    shakeCap(el, e.clientX, e.clientY);
+  }
+  let hoverEl = null;
+  function onCapOver(e) {
+    if (e.pointerType !== 'mouse') return;
+    const el = e.target.closest && e.target.closest('[data-capw]');
+    if (el === hoverEl) return;
+    hoverEl = el;
+    const st = el && capState.get(el);
+    if (!st || !st.hover) return;
+    const now = performance.now();
+    if (now - st.lastHover < 1200) return;
+    st.lastHover = now; st.hover();
   }
   let lastMove = { x: 0, y: 0, t: 0 };
   function onCapMove(e) {
@@ -967,14 +996,184 @@
       const st = el && capState.get(el);
       if (!st || !el.isConnected) continue;
       const r = el.getBoundingClientRect();
-      const y0 = st.inside ? r.top : r.top - st.capH, y1 = st.inside ? r.top + st.capH : r.top + 4;
+      const y0 = st.band ? r.top + st.band[0] : st.inside ? r.top : r.top - st.capH, y1 = st.band ? r.top + st.band[1] : st.inside ? r.top + st.capH : r.top + 4;
       if (e.clientY < y0 - 2 || e.clientY > y1 || e.clientX < r.left - 6 || e.clientX > r.right + 6) continue;
       // marca o caminho entre o ponto anterior e este (para não ficar "aos saltos")
       const steps = Math.min(6, Math.ceil(Math.abs(dx) / 14));
-      for (let i = 1; i <= steps; i++) brushCap(st, prev.x + (dx * i) / steps - r.left, Math.sign(dx));
+      for (let i = 1; i <= steps; i++) {
+        const bx = prev.x + (dx * i) / steps - r.left;
+        if (st.kind) { if (st.brush) st.brush(bx, Math.sign(dx)); } else brushCap(st, bx, Math.sign(dx));
+      }
       break;
     }
   }
+  // ======================= outras festas: decorações por cima de botões e cartões =======================
+  // (mesmo motor da neve: cada elemento recebe a SUA decoração, sempre igual para o mesmo elemento)
+  const svgEl = (tag, attrs = {}) => { const n = document.createElementNS(SVGNS, tag); for (const k in attrs) n.setAttribute(k, attrs[k]); return n; };
+  const HEART = 'M0,0 C-0.08,-0.1 -0.5,-0.38 -0.5,-0.68 C-0.5,-0.92 -0.28,-1.04 -0.12,-0.98 C-0.05,-0.95 0,-0.88 0,-0.84 C0,-0.88 0.05,-0.95 0.12,-0.98 C0.28,-1.04 0.5,-0.92 0.5,-0.68 C0.5,-0.38 0.08,-0.1 0,0Z';
+  function decoBase(el, w, key, extraClass) {
+    const svg = svgEl('svg', { class: `snowcap deco ${extraClass}${caps.motion ? '' : ' still'}`, 'aria-hidden': 'true' });
+    const old = el.querySelector(':scope > .snowcap');
+    if (old) { old.remove(); caps.set.delete(old); }
+    return { svg, finish: (st, capt) => {
+      el.append(svg); el.dataset.capw = key || String(w); el.dataset.capt = String(capt);
+      caps.set.add(svg); st.svg = svg; capState.set(el, st);
+    } };
+  }
+  const stagger = (list, fn, spread) => list.forEach((n, i) => setTimeout(() => fn(n, i), Math.random() * spread));
+
+  // ---- Ano Novo: fita dourada (tinsel) presa nos cantos, com brilhos; tocar → fogo de artifício e a fita abana
+  function buildGold(el, key, w, rad) {
+    const btn = el.classList.contains('btn'), inside = el.classList.contains('modal-head');
+    if (btn && (el.classList.contains('small') || w < 70)) { dropCap(el, key); return; }
+    const R = seeded(hashStr(`${el.className}|${el.textContent.slice(0, 40)}|${w}|g`));
+    const M = Math.max(10, Math.min(rad * 0.8 + 6, 30)), top = inside ? 2 : 4;
+    const n = Math.max(1, Math.round((w - 2 * M) / (btn ? 90 : 120)));
+    const xs = Array.from({ length: n + 1 }, (_, i) => M + ((w - 2 * M) * i) / n);
+    const sagMax = btn ? 5 : 9;
+    let d = '', maxSag = 0;
+    for (let i = 0; i < n; i++) {
+      const x0 = xs[i], x1 = xs[i + 1], sag = Math.min(sagMax, (x1 - x0) * 0.09) * (0.8 + R() * 0.4);
+      maxSag = Math.max(maxSag, sag);
+      d += `${i ? '' : `M${x0.toFixed(1)},${top}`}Q${((x0 + x1) / 2).toFixed(1)},${(top + sag * 2).toFixed(1)} ${x1.toFixed(1)},${top}`;
+    }
+    const { svg, finish } = decoBase(el, w, key, 'gold');
+    const id = `gd${++caps.uid}`, H = top + maxSag + 8;
+    svg.setAttribute('width', String(w)); svg.setAttribute('height', String(H)); svg.setAttribute('viewBox', `0 0 ${w} ${H}`);
+    svg.style.left = '0px'; svg.style.top = inside ? '0px' : `${-top}px`;
+    const gr = svgEl('linearGradient', { id, x1: '0', y1: '0', x2: '1', y2: '0' });
+    [['0', '#b8862b'], ['.25', '#ffe28a'], ['.5', '#d4a13a'], ['.75', '#fff1b8'], ['1', '#b8862b']].forEach(([o, c]) => gr.append(svgEl('stop', { offset: o, 'stop-color': c })));
+    const rg = svgEl('radialGradient', { id: `${id}p`, cx: '.35', cy: '.35', r: '.7' });
+    [['0', '#fff8d6'], ['.5', '#f2c14e'], ['1', '#8a5a12']].forEach(([o, c]) => rg.append(svgEl('stop', { offset: o, 'stop-color': c })));
+    svg.append(svgEl('defs'), svgEl('g'));
+    svg.firstChild.append(gr, rg);
+    const g = svgEl('g', { class: 'tinsel' });
+    g.append(svgEl('path', { d, fill: 'none', stroke: 'rgba(0,0,0,.35)', 'stroke-width': btn ? '3' : '4', 'stroke-linecap': 'round', transform: 'translate(0 1.4)' }),
+      svgEl('path', { d, fill: 'none', stroke: `url(#${id})`, 'stroke-width': btn ? '2.6' : '3.4', 'stroke-linecap': 'round' }),
+      svgEl('path', { d, fill: 'none', class: 'tshine', stroke: '#fffbe6', 'stroke-width': btn ? '1.3' : '1.7', 'stroke-dasharray': '0.1 5', 'stroke-linecap': 'round' }));
+    // brilhos (estrelinhas) ao longo da fita
+    const nS = btn ? 1 : Math.min(4, Math.round(w / 220) + 1);
+    for (let i = 0; i < nS; i++) {
+      const seg = (R() * n) | 0, t = 0.25 + R() * 0.5, x0 = xs[seg], x1 = xs[seg + 1];
+      const x = x0 + (x1 - x0) * t, sag = Math.min(sagMax, (x1 - x0) * 0.09), y = top + 4 * sag * t * (1 - t) * 0.95, s = btn ? 2.6 : 3.4;
+      const star = svgEl('path', { class: 'cstar', fill: '#fff6cf', d: `M${x},${y - s}Q${x},${y} ${x + s},${y}Q${x},${y} ${x},${y + s}Q${x},${y} ${x - s},${y}Q${x},${y} ${x},${y - s}Z` });
+      star.style.animationDelay = `${(R() * 5).toFixed(2)}s`;
+      g.append(star);
+    }
+    for (const x of xs) g.append(svgEl('circle', { cx: x.toFixed(1), cy: String(top), r: btn ? '2.2' : '2.8', fill: `url(#${id}p)` }));
+    svg.lastChild.append(g);
+    const st = { el, kind: 'gold', w, band: inside ? [0, H] : [-top - 2, maxSag + 6], lastShake: 0, lastBrush: 0, lastHover: 0 };
+    const swing = (cls) => { g.classList.remove('swing', 'swing2'); void g.getBoundingClientRect(); g.classList.add(cls); };
+    st.shake = (x, y) => { swing('swing'); if (cv) addBurst(x, y, false); tapSound(x); };
+    st.brush = () => { const now = performance.now(); if (now - st.lastBrush > 500) { st.lastBrush = now; swing('swing2'); } };
+    st.hover = st.brush;
+    finish(st, 2);
+  }
+
+  // ---- Dia dos Namorados: coraçõezinhos pousados em cima; batem devagar; tocar → voam e voltam
+  function buildLove(el, key, room, w, rad) {
+    const btn = el.classList.contains('btn'), small = el.classList.contains('small'), inside = el.classList.contains('modal-head');
+    if (inside) { dropCap(el, key); return; }
+    let sMax = btn ? (small ? 12 : 16) : 23;
+    if (room != null && room < sMax + 2) sMax = room - 2;
+    if (sMax < 6) { dropCap(el, key); return; }
+    const R = seeded(hashStr(`${el.className}|${el.textContent.slice(0, 40)}|${w}|h`));
+    const M = Math.max(rad, 10) + 4;
+    const want = btn ? (w < 130 ? 1 : 2) : Math.max(2, Math.min(10, Math.round(w / 105)));
+    const hs = [];
+    for (let tries = 0; hs.length < want && tries < 60; tries++) {
+      const s = sMax * (0.62 + R() * 0.38), x = M + R() * Math.max(1, w - 2 * M);
+      if (hs.some((o) => Math.abs(o.x - x) < (o.s + s) * 0.9)) continue;
+      hs.push({ x, s, rot: (R() - 0.5) * 36, c: R() });
+    }
+    const { svg, finish } = decoBase(el, w, key, 'love');
+    const id = `lv${++caps.uid}`, H = sMax + 4;
+    svg.setAttribute('width', String(w)); svg.setAttribute('height', String(H)); svg.setAttribute('viewBox', `0 0 ${w} ${H}`);
+    svg.style.left = '0px'; svg.style.top = `${-H + 1}px`;
+    const defs = svgEl('defs');
+    [['a', '#ff8fb1', '#e5304f'], ['b', '#ffb3c8', '#ff5a87'], ['c', '#ff6f91', '#c9184a']].forEach(([k, c1, c2]) => {
+      const gr = svgEl('linearGradient', { id: `${id}${k}`, x1: '0', y1: '0', x2: '0', y2: '1' });
+      gr.append(svgEl('stop', { offset: '0', 'stop-color': c1 }), svgEl('stop', { offset: '1', 'stop-color': c2 }));
+      defs.append(gr);
+    });
+    svg.append(defs);
+    const inner = [];
+    for (const o of hs) {
+      // posição (atributo) › animação (CSS, em px) › forma (rodada e à escala)
+      const pos = svgEl('g', { transform: `translate(${o.x.toFixed(1)} ${H - 0.5})` });
+      const hb = svgEl('g', { class: 'hb' });
+      const shape = svgEl('g', { transform: `rotate(${o.rot.toFixed(1)}) scale(${o.s.toFixed(2)})` });
+      shape.append(svgEl('path', { d: HEART, fill: `url(#${id}${'abc'[(o.c * 3) | 0]})`, stroke: 'rgba(0,0,0,.25)', 'stroke-width': String(0.9 / o.s) }),
+        svgEl('ellipse', { cx: '-0.22', cy: '-0.72', rx: '0.12', ry: '0.07', fill: '#fff', opacity: '.7', transform: 'rotate(-35 -0.22 -0.72)' }));
+      hb.style.animationDelay = `${(R() * 3).toFixed(2)}s`;
+      hb.append(shape); pos.append(hb); svg.append(pos); inner.push({ hb, x: o.x });
+    }
+    const st = { el, kind: 'love', w, band: [-H - 2, 4], lastShake: 0, lastBrush: 0, lastHover: 0 };
+    const fly = (list) => {
+      list.forEach(({ hb }) => { if (hb.classList.contains('fly')) return; hb.style.setProperty('--dx', `${rnd(-10, 10).toFixed(0)}px`); hb.style.setProperty('--dr', `${rnd(-40, 40).toFixed(0)}deg`); hb.classList.remove('back'); hb.classList.add('fly'); });
+      setTimeout(() => stagger(list, ({ hb }) => { hb.classList.remove('fly'); hb.classList.add('back'); setTimeout(() => hb.classList.remove('back'), 700); }, 2500), 1100);
+    };
+    st.shake = (x, y) => { fly(inner); if (cv) addBurst(x, y, false); tapSound(x); };
+    st.brush = (x) => { const near = inner.filter((o) => Math.abs(o.x - x) < 18 && !o.hb.classList.contains('fly')); if (near.length) fly(near); };
+    st.hover = () => inner.forEach(({ hb }, i) => setTimeout(() => { hb.classList.remove('hop'); void hb.getBoundingClientRect(); hb.classList.add('hop'); }, i * 60));
+    finish(st, Math.round(sMax * 0.8));
+  }
+
+  // ---- Carnaval: montinho de serpentinas/confetis em cima; tocar → explode em confetis e volta a juntar-se
+  function buildConfetti(el, key, room, w, rad) {
+    const btn = el.classList.contains('btn'), small = el.classList.contains('small'), inside = el.classList.contains('modal-head');
+    if (inside) { dropCap(el, key); return; }
+    let maxT = btn ? (small ? 5 : 8) : 11;
+    if (room != null && room < maxT * 1.4 + 1) maxT = (room - 1.5) / 1.4;
+    if (maxT < 2.5) { dropCap(el, key); return; }
+    const R = seeded(hashStr(`${el.className}|${el.textContent.slice(0, 40)}|${w}|c`));
+    const E = Math.max(10, Math.min(30, rad * 0.9 + 6, w * 0.25));
+    const lumps = Array.from({ length: Math.max(2, Math.round(w / 50)) }, () => ({ x: R() * w, a: 0.3 + R() * 0.5, s: 8 + R() * 20 }));
+    const thick = (x) => {
+      const taper = smooth(0, E, x) * smooth(0, E, w - x);
+      let v = 0.45;
+      for (const L of lumps) v += L.a * Math.exp(-(((x - L.x) / L.s) ** 2));
+      return maxT * taper * Math.min(1.2, v);
+    };
+    const arc = (x) => { if (!rad) return 0; const u = x < rad ? rad - x : x > w - rad ? x - (w - rad) : 0; return u > 0 ? rad - Math.sqrt(Math.max(0, rad * rad - u * u)) : 0; };
+    const H = Math.ceil(maxT * 1.4) + 2;
+    const cols = palette();
+    const { svg, finish } = decoBase(el, w, key, 'confetti');
+    svg.setAttribute('width', String(w)); svg.setAttribute('height', String(H + rad * 0.5 + 2)); svg.setAttribute('viewBox', `0 0 ${w} ${H + rad * 0.5 + 2}`);
+    svg.style.left = '0px'; svg.style.top = `${-H}px`;
+    const n = Math.min(btn ? 70 : 240, Math.round(w / (btn ? 2.6 : 3)));
+    const bits = [];
+    for (let i = 0, tries = 0; i < n && tries < n * 4; tries++) {
+      const x = E * 0.5 + R() * (w - E);
+      const t = thick(x);
+      if (t < 1.2) continue;
+      i++;
+      const y = H + arc(x) * 0.6 - R() ** 0.8 * t, kind = R(), c = cols[(R() * cols.length) | 0];
+      const pos = svgEl('g', { transform: `translate(${x.toFixed(1)} ${y.toFixed(1)})` });
+      const cf = svgEl('g', { class: 'cf' });
+      const sz = btn ? 0.85 : 1;
+      const shape = kind < 0.6 ? svgEl('rect', { x: (-2.4 * sz).toFixed(1), y: '-1.1', width: ((3.6 + R() * 2.6) * sz).toFixed(1), height: ((1.9 + R() * 1.1) * sz).toFixed(1), rx: '0.5', fill: c })
+        : kind < 0.86 ? svgEl('circle', { r: ((1.2 + R() * 0.9) * sz).toFixed(2), fill: c })
+          : svgEl('path', { d: 'M-4,0 q2,-2.6 4,0 t4,0', fill: 'none', stroke: c, 'stroke-width': '1.4', 'stroke-linecap': 'round' });   // serpentina
+      shape.setAttribute('transform', `rotate(${(R() * 180).toFixed(0)})`);
+      cf.append(shape); pos.append(cf); svg.append(pos); bits.push({ el: cf, x });
+    }
+    const st = { el, kind: 'confetti', w, band: [-H - 2, 4], lastShake: 0, lastBrush: 0, lastHover: 0 };
+    const blow = (list, dir = 0) => {
+      list.forEach(({ el: s }) => {
+        if (s.classList.contains('fly') || s.classList.contains('gone')) return;
+        s.style.setProperty('--dx', `${(rnd(-26, 26) + dir * 22).toFixed(0)}px`); s.style.setProperty('--dy', `${-rnd(14, 46).toFixed(0)}px`); s.style.setProperty('--dr', `${rnd(-400, 400).toFixed(0)}deg`);
+        s.classList.remove('drop'); s.classList.add('fly');
+        setTimeout(() => { s.classList.remove('fly'); s.classList.add('gone'); }, 900);
+      });
+      // voltam a cair aos poucos (o monte "junta-se" outra vez)
+      setTimeout(() => stagger(list, ({ el: s }) => { s.classList.remove('gone'); s.classList.add('drop'); setTimeout(() => s.classList.remove('drop'), 600); }, 7000), 1200);
+    };
+    st.shake = (x, y) => { blow(bits.filter(() => Math.random() < 0.75)); if (cv) addBurst(x, y, false); tapSound(x); };
+    st.brush = (x, dir) => { const near = bits.filter((b) => Math.abs(b.x - x) < 14); if (near.length) blow(near, dir); };
+    finish(st, Math.round(maxT));
+  }
+
   function scanCaps() {
     clearTimeout(caps.timer); caps.timer = 0;
     if (!caps.on) return;
@@ -996,23 +1195,26 @@
   function startCaps(motion) {
     if (caps.on) return;
     caps.on = true; caps.motion = !!motion;
-    if (motion) { document.addEventListener('pointerdown', onCapDown, { passive: true, capture: true }); document.addEventListener('pointermove', onCapMove, { passive: true }); }
+    if (motion) { document.addEventListener('pointerdown', onCapDown, { passive: true, capture: true }); document.addEventListener('pointermove', onCapMove, { passive: true }); document.addEventListener('pointerover', onCapOver, { passive: true }); }
+    // junta todas as mudanças do mesmo instante num só varrimento, antes de o ecrã ser pintado (sem "piscar")
+    let capRaf = 0;
+    const soon = () => { if (!capRaf) capRaf = requestAnimationFrame(() => { capRaf = 0; scanCaps(); }); };
     caps.mo = new MutationObserver((list) => {
       for (const m of list) {
-        if (m.type === 'attributes') { scanCaps(); return; }
-        for (const n of m.addedNodes) if (n.nodeType === 1 && !(n.classList && n.classList.contains('snowcap'))) { scanCaps(); return; }
+        if (m.type === 'attributes') { soon(); return; }
+        for (const n of m.addedNodes) if (n.nodeType === 1 && !(n.classList && n.classList.contains('snowcap'))) { soon(); return; }
       }
     });
     caps.mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
     window.addEventListener('resize', scheduleCaps);
     document.addEventListener('animationend', scheduleCaps, true);
-    caps.poll = setInterval(scanCaps, 2500);
+    caps.poll = setInterval(() => { if (performance.now() - scrollT > 400) scanCaps(); }, 2500);   // não mede nada enquanto deslizas
     scanCaps();
   }
   function stopCaps() {
     if (!caps.on) return;
     caps.on = false;
-    document.removeEventListener('pointerdown', onCapDown, { capture: true }); document.removeEventListener('pointermove', onCapMove);
+    document.removeEventListener('pointerdown', onCapDown, { capture: true }); document.removeEventListener('pointermove', onCapMove); document.removeEventListener('pointerover', onCapOver);
     growing.clear(); cancelAnimationFrame(growRaf); growRaf = 0;
     if (caps.mo) caps.mo.disconnect();
     window.removeEventListener('resize', scheduleCaps);
@@ -1036,7 +1238,8 @@
     const fc = COUNTRIES[country];
     root.style.setProperty('--flag', fc.mini || `linear-gradient(90deg, ${fc.colors.join(', ')})`);
     root.style.setProperty('--flagline', `linear-gradient(90deg, ${fc.colors.map((c, i) => `${c} ${(i * 100) / fc.colors.length}%, ${c} ${((i + 1) * 100) / fc.colors.length}%`).join(', ')})`);
-    if ((festa.ui || '').includes('snow')) startCaps(!(reduce() || opts.motion === false));          // os montes de neve também aparecem em «Só cores»
+    const capKind = ['snow', 'gold', 'love', 'confetti'].find((k) => (festa.ui || '').split(/\s+/).includes(k));
+    if (capKind) { caps.kind = capKind; startCaps(!(reduce() || opts.motion === false)); }          // os montes de neve também aparecem em «Só cores»
     if (cfg.tint) { root.style.setProperty('--festa1', cfg.tint[0]); root.style.setProperty('--festa2', cfg.tint[1]); }
     else { const c = COUNTRIES[country].colors; root.style.setProperty('--festa1', c[0]); root.style.setProperty('--festa2', c[c.length - 1]); }
     SND.on = opts.sound !== false;
