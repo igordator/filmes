@@ -14,7 +14,7 @@
     auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'filmes-auth' },
   });
 
-  const VERSION = '2.6.3';
+  const VERSION = '2.6.4';
   // Idioma escolhido neste dispositivo (app + títulos/descrições dos filmes)
   const LANG = (() => { try { const l = JSON.parse(localStorage.getItem('filmes.lang')); return l === 'en-US' ? 'en-US' : 'pt-PT'; } catch { return 'pt-PT'; } })();
   const LOCALE = LANG === 'en-US' ? 'en-GB' : 'pt-PT';
@@ -2089,6 +2089,10 @@
     const HINT = { multi: '🔍 Procura um filme, série ou pessoa…', movie: '🔍 Procura um filme…', tv: '🔍 Procura uma série…', person: '🔍 Procura uma pessoa (ex.: Tom Hanks)…', collection: '🔍 Procura uma saga (ex.: Harry Potter)…' };
     let timer, items = [], runId = 0, mode = 'browse';
     let kind = ['multi', 'movie', 'tv', 'person', 'collection'].includes(S.exploreKind) ? S.exploreKind : 'multi';
+    // filmes da época: a festa de agora (ou a que escolheste na Conta / em «Ver mais» no Início); combina com os géneros
+    let fest = S.exploreFesta || null;
+    let page = 1, pages = 1;
+    const festNow = () => (S.festa && S.festa.movies ? S.festa : null);
     const genreCache = {};
     const gKind = () => (kind === 'tv' ? 'tv' : 'movie');                  // em «Tudo», os géneros são os dos filmes
     const genresOf = (k) => genreCache[k] || (genreCache[k] = lsGet(`filmes.genres2.${LANG}.${k}`, null));
@@ -2103,9 +2107,17 @@
     const msg = h('p', { class: 'muted small' });
     const results = h('div', { class: 'grid' });
     const browse = h('div', { class: 'browse' });
-    const clear = h('button', { class: 'link small', hidden: true, onclick: () => { input.value = ''; genre.value = ''; run(); } }, '✕ Limpar');
-    const drawKinds = () => fill(kinds, KINDS.map(([k, label]) => h('button', { class: `gchip ${kind === k ? 'on' : ''}`, role: 'tab', 'aria-selected': String(kind === k),
-      onclick: () => { if (kind === k) return; kind = k; S.exploreKind = k; genre.value = ''; input.placeholder = HINT[k]; loadGenres(); run(); } }, label)));
+    const clear = h('button', { class: 'link small', hidden: true, onclick: () => { input.value = ''; genre.value = ''; if (fest) { fest = null; S.exploreFesta = null; drawKinds(); } run(); } }, '✕ Limpar');
+    // «Mostrar mais» no fim dos resultados (géneros e filmes da época)
+    const more = h('div', { class: 'row center more-row', hidden: true }, h('button', { class: 'btn ghost', onclick: () => run(true) }, L('⬇️ Mostrar mais', '⬇️ Show more')));
+    const setFest = (f) => { fest = f; S.exploreFesta = f; if (f) { kind = 'movie'; S.exploreKind = 'movie'; input.value = ''; } drawKinds(); loadGenres(); run(); };
+    const drawKinds = () => {
+      const fc = fest || festNow();
+      fill(kinds, fc ? h('button', { class: `gchip festa-pick ${fest ? 'on' : ''}`, 'aria-pressed': String(!!fest), translate: 'no',
+        title: L('Filmes para a época', 'Movies for the season'), onclick: () => setFest(fest ? null : fc) }, festaMoviesLabel(fc)) : null,
+      KINDS.map(([k, label]) => h('button', { class: `gchip ${kind === k && !fest ? 'on' : ''}`, role: 'tab', 'aria-selected': String(kind === k && !fest),
+        onclick: () => { if (kind === k && !fest) return; fest = null; S.exploreFesta = null; kind = k; S.exploreKind = k; genre.value = ''; input.placeholder = HINT[k]; drawKinds(); loadGenres(); run(); } }, label)));
+    };
     const drawGenres = () => {
       const show = kind === 'multi' || kind === 'movie' || kind === 'tv';
       chips.hidden = !show;
@@ -2162,42 +2174,56 @@
       const need = (kind === 'tv' || kind === 'multi') && !okX(tvX) ? 'tv' : kind === 'person' && !okX(ppl) ? 'person' : null;
       if (need && online() && !S.extraLoading) { S.extraLoading = true; loadExtra(need).finally(() => { S.extraLoading = false; if (mode === 'browse' && root.isConnected) drawBrowse(); }); }
     }
-    async function run() {
+    async function run(next = false) {
       drawGenres();
       const qv = input.value.trim();
+      if (qv.length >= 2 && fest) { fest = null; S.exploreFesta = null; drawKinds(); }   // a escrever → pesquisa normal
       const gId = genre.value;
       const gName = gId && genresOf(gKind()) ? (genresOf(gKind()).find((g) => String(g.id) === gId) || {}).name : '';
-      mode = qv.length >= 2 || gId ? 'results' : 'browse';
+      mode = qv.length >= 2 || gId || fest ? 'results' : 'browse';
       clear.hidden = mode === 'browse';
-      sort.hidden = !(gId && qv.length < 2);
+      sort.hidden = !((gId || fest) && qv.length < 2);
       browse.hidden = mode !== 'browse'; results.hidden = mode === 'browse';
+      if (!next) { page = 1; pages = 1; more.hidden = true; }
       if (mode === 'browse') { msg.textContent = ''; drawBrowse(); return; }
       if (!online()) { msg.textContent = '📴 A pesquisa precisa de internet.'; return; }
       const my = ++runId;
-      msg.textContent = 'A procurar…';
-      fill(results, ...skeletonCards(6));
+      if (next) { page++; more.firstChild.disabled = true; } else { msg.textContent = 'A procurar…'; fill(results, ...skeletonCards(6)); }
       try {
         let r;
         if (qv.length >= 2) {
           r = await callFn('tmdb', { lang: LANG, region: COUNTRY, action: 'search', query: qv, type: kind });
           if (gName) r.results = (r.results || []).filter((m) => (m.genres || []).includes(gName));
+        } else if (fest) {
+          r = await callFn('tmdb', { lang: LANG, region: COUNTRY, action: 'festa', ...fest.movies, filter: Number(gId) || undefined, sort: sort.value, page });
         } else {
-          r = await callFn('tmdb', { lang: LANG, region: COUNTRY, action: 'discover', genre: Number(gId), sort: sort.value, type: gKind() });
+          r = await callFn('tmdb', { lang: LANG, region: COUNTRY, action: 'discover', genre: Number(gId), sort: sort.value, type: gKind(), page });
         }
         if (my !== runId) return;
-        items = r.results || [];
+        const got = r.results || [];
+        if (next) { const have = new Set(items.map((x) => `${mtOf(x)}:${x.id}`)); items = items.concat(got.filter((x) => !have.has(`${mtOf(x)}:${x.id}`))); } else items = got;
+        pages = r.pages || 1;
+        more.hidden = !(qv.length < 2 && page < pages && got.length);
+        more.firstChild.disabled = false;
         if (r.fuzzy && items.length) { msg.textContent = `🤔 Não encontrei «${qv}». Querias dizer…?`; v.update(); return; }
-        msg.textContent = items.length ? (qv.length >= 2 ? `${plural(items.length, 'resultado', 'resultados')}${gName ? ` em ${gName}` : ''}` : `🎭 ${gName} · ${sort.options[sort.selectedIndex].text}`)
-          : (gName ? `Nada encontrado em «${gName}». Tenta outro género ou tira o filtro.` : 'Não encontrei nada nem nenhum título parecido. Confirma o nome.');
+        const sortTxt = sort.options[sort.selectedIndex].text;
+        msg.textContent = items.length
+          ? (qv.length >= 2 ? `${plural(items.length, 'resultado', 'resultados')}${gName ? ` em ${gName}` : ''}`
+            : fest ? `${festaMoviesLabel(fest)}${gName ? ` · 🎭 ${gName}` : ''} · ${sortTxt}` : `🎭 ${gName} · ${sortTxt}`)
+          : fest ? (gName ? L(`Não há filmes desta época em «${gName}». Experimenta outro género.`, `No movies for this season in "${gName}". Try another genre.`) : L('Não encontrei filmes para esta época.', "I couldn't find movies for this season."))
+            : (gName ? `Nada encontrado em «${gName}». Tenta outro género ou tira o filtro.` : 'Não encontrei nada nem nenhum título parecido. Confirma o nome.');
         v.update();
-      } catch (err) { if (my === runId) msg.textContent = isNetErr(err) ? '📴 Sem internet.' : err.message; }
+      } catch (err) { if (next) { page--; more.firstChild.disabled = false; } if (my === runId) msg.textContent = isNetErr(err) ? '📴 Sem internet.' : err.message; }
     }
     const root = h('section', { class: 'view' },
       h('div', { class: 'search-head' }, h('div', { class: 'search-box' }, input, h('kbd', { title: 'Atalho: tecla /', 'aria-hidden': 'true' }, '/')), kinds),
-      chips, h('div', { class: 'toolbar' }, genre, sort, clear, msg), results, browse, tmdbCredit());
+      chips, h('div', { class: 'toolbar' }, genre, sort, clear, msg), results, more, browse, tmdbCredit());
     const v = {
       root,
       update() {
+        // vieste do «Ver mais» do Início ou da lista de festas na Conta → mostra os filmes dessa festa
+        if (S.exploreFesta && S.exploreFesta !== fest) { fest = S.exploreFesta; genre.value = ''; input.value = ''; kind = 'movie'; drawKinds(); loadGenres(); run(); return; }
+        if (fest && mode === 'browse') { run(); return; }
         if (mode === 'browse') drawBrowse();
         else fillGrid(results, items.map((it) => tmdbCard(it, { ctx: 'search' })));
       },
@@ -2740,6 +2766,12 @@
     toast(`${festaHello(f)}`);
   }
   // Fila «filmes para esta época» no Início
+  // nome da seleção de filmes de uma festa (ex.: «🎄 Natal», «🎬 Cinema português»)
+  const festaMoviesLabel = (f) => (f.movies.country
+    ? `🎬 ${L('Cinema', 'Movies')} ${L(FEST.COUNTRIES[f.movies.country].ofPt, `from ${FEST.COUNTRIES[f.movies.country].en}`)}`
+    : `${isFlag(f.chip) ? '🎉' : f.chip} ${festaName(f)}`);
+  // abre o Explorar com os filmes desta festa (e os botões de género para filtrar)
+  function openFestaMovies(f) { S.exploreFesta = f; S.exploreKind = 'movie'; go('explorar'); }
   function festaRail() {
     const f = S.festa;
     if (!f || !f.movies) return null;
@@ -2757,7 +2789,7 @@
     const title = f.movies.country
       ? `🎬 ${L('Cinema', 'Movies')} ${L(FEST.COUNTRIES[f.movies.country].ofPt, `from ${FEST.COUNTRIES[f.movies.country].en}`)} · ${festaName(f)}`
       : `${isFlag(f.chip) ? '🎉' : f.chip} ${L('Para esta época', 'For the season')}: ${festaName(f)}`;
-    const r = rail(title, items.map((it) => tmdbCard(it, { ctx: 'h-fe' })));
+    const r = rail(title, items.map((it) => tmdbCard(it, { ctx: 'h-fe' })), () => openFestaMovies(f), L('Ver mais', 'See more'));
     r.setAttribute('translate', 'no');
     return r;
   }
@@ -2782,6 +2814,7 @@
       return h('div', { class: `festa-row ${isNow ? 'now' : ''}` },
         h('span', { class: 'fe' }, festaIcon(f)),
         h('div', { class: 'fn' }, h('div', null, festaName(f)), h('div', { class: 'fd' }, +a === +b ? fmt(a) : `${fmt(a)} – ${fmt(b)}`, isNow ? ` · ${L('agora', 'now')} ✨` : '')),
+        f.movies ? h('button', { class: 'btn ghost small', title: L('Filmes para esta festa', 'Movies for this festivity'), 'aria-label': L(`Filmes para ${festaName(f)}`, `Movies for ${festaName(f)}`), onclick: () => openFestaMovies(f) }, '🎬') : null,
         pref === 'off' ? null : h('button', { class: 'btn ghost small', onclick: () => previewFesta(f) }, L('Experimentar', 'Try it')));
     });
     return h('div', { class: 'stack', translate: 'no' },

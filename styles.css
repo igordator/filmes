@@ -1005,3 +1005,8 @@ html.lite .auth::before, html.lite .auth::after { animation-timing-function: ste
 .modal-wrap { touch-action: none; overscroll-behavior: contain; }
 @media (hover: none) { html.modal-open, html.modal-open body { overflow: hidden; } }
 .d-info h2, .ep-name, .cast-card .cn { overflow-wrap: anywhere; }
+
+/* filmes da época no Explorar */
+.kinds .festa-pick { border-color: color-mix(in srgb, var(--festa1, var(--accent)) 60%, transparent); background: color-mix(in srgb, var(--festa1, var(--accent)) 14%, transparent); }
+.kinds .festa-pick.on { background: var(--festa1, var(--accent)); border-color: var(--festa1, var(--accent)); color: #fff; }
+.more-row { margin: 14px 0 4px; }
