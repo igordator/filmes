@@ -1,0 +1,45 @@
+# Dá sinal de vida à base de dados para o Supabase não pausar a app.
+name: Manter a app acordada
+on:
+  schedule:
+    - cron: '23 */4 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  acordar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # Valores públicos, os mesmos do config.js
+      URL: https://klihqyphwbhtbyzbzynj.supabase.co
+      KEY: sb_publishable_A_rEVHeAp0SMqUdkZvkSKQ_Zr-LQZQZ
+    steps:
+      # O GitHub desliga tarefas ao fim de 60 dias sem alterações no repositório.
+      # Se a última tiver mais de 30 dias, grava uma pequena alteração.
+      - name: Manter esta tarefa ligada
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          last=$(gh api "repos/$REPO/commits?per_page=1" --jq '.[0].commit.committer.date')
+          days=$(( ($(date +%s) - $(date -d "$last" +%s)) / 86400 ))
+          echo "Última alteração há $days dias"
+          if [ "$days" -ge 30 ]; then
+            f=.github/ultimo-sinal.txt
+            sha=$(gh api "repos/$REPO/contents/$f" --jq .sha 2>/dev/null) || sha=
+            gh api -X PUT "repos/$REPO/contents/$f" -f message="Manter a tarefa ligada" \
+              -f content="$(date -u | base64 -w0)" ${sha:+-f sha="$sha"} --silent
+          fi
+      - name: Acordar a base de dados
+        if: always()
+        run: |
+          for i in 1 2 3 4 5; do
+            code=$(curl -sS -m 30 -o r.txt -w '%{http_code}' -X POST "$URL/rest/v1/rpc/manter_acordado" \
+              -H "apikey: $KEY" -H 'Content-Type: application/json' -d '{}') || code=000
+            if [ "$code" = 200 ]; then echo "OK: $(cat r.txt)"; exit 0; fi
+            echo "Tentativa $i: resposta $code"
+            sleep "${ESPERA:-30}"
+          done
+          echo "::error::A base de dados não respondeu (código $code). Vê se o projeto está pausado no Supabase ou se falta correr o manter-acordado.sql."
+          exit 1
